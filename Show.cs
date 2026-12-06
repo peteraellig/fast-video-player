@@ -11,12 +11,19 @@ internal sealed record OutputFormat(string Id, int Width, int Height, int RateN,
         new("1080p25", 1920, 1080, 25, 1, false),
         new("1080i50", 1920, 1080, 25, 1, true),
         new("1080p59.94", 1920, 1080, 60000, 1001, false),
+        new("1080p29.97", 1920, 1080, 30000, 1001, false),
         new("1080i59.94", 1920, 1080, 30000, 1001, true),
         new("1080p60", 1920, 1080, 60, 1, false),
+        new("1080p30", 1920, 1080, 30, 1, false),
         new("720p50", 1280, 720, 50, 1, false),
         new("720p59.94", 1280, 720, 60000, 1001, false),
+        new("720p60", 1280, 720, 60, 1, false),
         new("2160p50", 3840, 2160, 50, 1, false),
         new("2160p25", 3840, 2160, 25, 1, false),
+        new("2160p59.94", 3840, 2160, 60000, 1001, false),
+        new("2160p29.97", 3840, 2160, 30000, 1001, false),
+        new("2160p60", 3840, 2160, 60, 1, false),
+        new("2160p30", 3840, 2160, 30, 1, false),
     ];
 
     public static OutputFormat Find(string? id) => All.FirstOrDefault(f => f.Id == id) ?? All[0];
@@ -43,12 +50,12 @@ internal static class EndAction
 }
 
 /// <summary>
-/// Still pictures (Peter 2026-11-27). libVLC shows them as a video (":image-duration=-1" = endless, its clock runs); the engine ends
-/// them after the chosen time itself, so a change of the time applies also while the picture is on air.
+/// Still pictures (Peter 2026-11-27). Shown by StillVideo (one picture); the deck ends them after the chosen time itself, so a change
+/// of the time applies also while the picture is on air.
 /// </summary>
 internal static class Still
 {
-    // TIFF: libVLC cannot decode it, but Prepared reads it with Windows' own decoder and hands libVLC a BMP
+    // read with Windows' own decoder (Prepared), so TIFF works too
     public static readonly string[] Extensions = [".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff"];
     public const int DefaultSeconds = 10, MaxSeconds = 30;
     public static bool Is(string? path) => path != null && Extensions.Contains(System.IO.Path.GetExtension(path).ToLowerInvariant());
@@ -58,9 +65,7 @@ internal static class Still
 
     /// <summary>
     /// The picture at exactly the output size: scaled to fit, black bars, turned upright by its EXIF orientation; written once as BMP
-    /// into a cache (key = file, its time and size, output size) and played by libVLC instead of the original. libVLC's picture decoders
-    /// deliver RGB, and its canvas/croppadd filters only work on YUV - they were dropped silently and a 4:3 picture came out stretched
-    /// to 16:9. Null = could not be read (libVLC then plays the original).
+    /// into a cache (key = file, its time and size, output size); StillVideo converts it to UYVY. Null = could not be read.
     /// </summary>
     public static string? Prepared(string path, int outW, int outH)
     {
@@ -138,10 +143,10 @@ internal sealed class Cue
     /// <summary>The file is a still picture (by its extension). Sent to the page, so the row shows the time instead of the audio choice.</summary>
     public bool IsStill => Still.Is(Path);
 
-    /// <summary>Audio choice: "12", "34", "56", "78", "1".."8", "t1".."t8" (track of a multi-track file) or "mute".</summary>
+    /// <summary>Audio choice: "12", "34", "56", "78", "1".."8" or "mute".</summary>
     public string Audio { get; set; } = AudioChoice.Default;
 
-    /// <summary>Channels of each audio track of the file (read once with libVLC; null = not read yet, empty = no audio).</summary>
+    /// <summary>Channels of each audio track of the file (read once with FFmpeg; null = not read yet, empty = no audio).</summary>
     public List<int>? AudioTracks { get; set; }
 
     /// <summary>The file has a video track (null = not read yet). Audio-only files go on air without waiting for a picture.</summary>
@@ -150,31 +155,34 @@ internal sealed class Cue
     /// <summary>Why the picture cannot be decoded (e.g. VMX1 from vMix), found by a short test decode when added; null = fine / not checked.</summary>
     public string? Unsupported { get; set; }
 
+    /// <summary>Which check read this cue: below <see cref="CurrentProbe"/> it is read again (0.1.0.59: FFmpeg instead of libVLC -
+    /// a file libVLC could not show may play now, and the reverse).</summary>
+    public int ProbeVersion { get; set; }
+    public const int CurrentProbe = 2;
+
     /// <summary>The test decode has been done for this file.</summary>
     public bool DecodeChecked { get; set; }
 
     /// <summary>File name of the cue's thumbnail in <see cref="Thumbs.Folder"/> (null = none yet / audio only).</summary>
     public string? Thumb { get; set; }
 
-    /// <summary>The picture is VMX (vMix recordings, fourcc VMX1): decoded by libvmx instead of libVLC (null = not checked yet).</summary>
+    /// <summary>The picture is VMX (vMix recordings, fourcc VMX1): decoded by libvmx (null = not checked yet).</summary>
     public bool? Vmx { get; set; }
 
     /// <summary>All audio tracks run at 48 kHz (null = not read yet) - needed for the FFmpeg sound of multi-track files.</summary>
     public bool? AudioRates48 { get; set; }
 
     /// <summary>
-    /// FFmpeg reads the sound (libVLC's own sound off): several audio tracks (libVLC plays only one), and also ONE track with more than
-    /// 2 channels - libVLC reorders those depending on the container (WAV 8 ch: 1 2 7 8 5 6 3 4, MOV 8 ch: file order), so the fixed
-    /// re-mapping swapped 3+4 with 7+8 on a MOV (Peter 2026-11-26, checked in vMix). FFmpeg always gives the file's order.
+    /// The file has sound: FFmpeg reads all its tracks together in the file's channel order (since 0.1.0.59 for every file).
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool UsesFfmpegAudio => AudioTracks is { Count: > 0 } && (AudioTracks.Count > 1 || AudioTracks.Sum() > 2) && AudioRates48 == true && FfmpegAudio.Available;
+    public bool UsesFfmpegAudio => AudioTracks is { Count: > 0 };
 }
 
 /// <summary>
 /// Audio choices per cue (Peter: dropdown 12, 34, 56, 78, 1-8, mute - only what the file offers; stereo: 12, 1, 2, mute).
 /// One track with several channels: pairs, and every channel alone (mono on both sides). The output is always stereo; an old saved
-/// "all" falls back to the first option. Several tracks (libVLC plays one at a time): "tN" = track N, labelled with its channel numbers counted across tracks.
+/// "all" (or a "tN" track choice from before 0.1.0.59) falls back to the first option. Several tracks count as one source with all channels.
 /// </summary>
 internal static class AudioChoice
 {
@@ -189,7 +197,7 @@ internal static class AudioChoice
     {
         var o = new List<(string, string)>();
         if (tracks == null) { o.Add(("12", "1+2")); o.Add(("1", "1")); o.Add(("2", "2")); }
-        else if (tracks.Count == 1 || (multi && tracks.Count > 1))
+        else if (tracks.Count >= 1)
         {
             int n = Math.Min(tracks.Sum(), Deck.MaxChannels);
             if (n <= 1) o.Add(("1", "1"));
@@ -199,16 +207,6 @@ internal static class AudioChoice
                 // pairs, then every channel alone (Peter: "1-8" = each single track 1..8, mono on both output channels)
                 for (int p = 0; p + 1 < n; p += 2) o.Add(($"{p + 1}{p + 2}", $"{p + 1}+{p + 2}"));
                 for (int k = 1; k <= n; k++) o.Add(($"{k}", $"{k}"));
-            }
-        }
-        else if (tracks.Count > 1)
-        {
-            int ch = 1;
-            for (int t = 0; t < Math.Min(tracks.Count, 8); t++)
-            {
-                int c = Math.Max(1, tracks[t]);
-                o.Add(($"t{t + 1}", c >= 2 ? $"{ch}+{ch + 1}" : $"{ch}"));
-                ch += c;
             }
         }
         o.Add((Mute, "Mute"));
@@ -222,31 +220,10 @@ internal static class AudioChoice
         return opts.Any(x => x.value == value) ? value! : opts[0].value;
     }
 
-    /// <summary>Audio track index for "tN" choices, else -1.</summary>
-    public static int TrackIndex(string sel) => sel.Length >= 2 && sel[0] == 't' && int.TryParse(sel[1..], out var t) ? t - 1 : -1;
-
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, int), (int src, int dst)[]> RouteCache = new();
 
-    /// <summary>
-    /// libVLC delivers 6 and 8 channels in its own (5.1/7.1) order, not the file's. Measured 2026-11-26 with test WAVs (channel k = level k):
-    /// 6 ch arrive as file 1 2 5 6 3 4, 8 ch as file 1 2 7 8 5 6 3 4 (with and without a channel mask). This gives, for a file channel,
-    /// the position in libVLC's buffer. 3, 4, 5 and 7 channels lose channels inside libVLC (same test) - left as they come.
-    /// </summary>
-    public static int VlcIndex(int fileChannel, int channels) => channels switch
-    {
-        6 => new[] { 0, 1, 4, 5, 2, 3 }[fileChannel],
-        8 => new[] { 0, 1, 6, 7, 4, 5, 2, 3 }[fileChannel],
-        _ => fileChannel,
-    };
-
-    /// <summary>Which channel of libVLC's buffer goes to which output channel (file channel numbers translated with VlcIndex).
-    /// <paramref name="remap"/> false = the source is already in file order (FFmpeg sound).</summary>
-    public static (int src, int dst)[] Routes(string sel, int srcChannels, bool remap = true) => remap
-        ? RouteCache.GetOrAdd((sel, srcChannels), k => FileRoutes(k.Item1, k.Item2).Select(r => (r.src < k.Item2 ? VlcIndex(r.src, k.Item2) : r.src, r.dst)).ToArray())
-        : FileRouteCache.GetOrAdd((sel, srcChannels), k => FileRoutes(k.Item1, k.Item2));
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, int), (int src, int dst)[]> FileRouteCache = new();
-
+    /// <summary>Which channel of the sound (all tracks together, file order - FFmpeg) goes to which output channel.</summary>
+    public static (int src, int dst)[] Routes(string sel, int srcChannels) => RouteCache.GetOrAdd((sel, srcChannels), k => FileRoutes(k.Item1, k.Item2));
     /// <summary>Which FILE channel goes to which output channel.</summary>
     private static (int src, int dst)[] FileRoutes(string s, int n)
     {
@@ -262,7 +239,7 @@ internal static class AudioChoice
             int a = s[0] - '1';
             return a + 1 < n ? [(a, 0), (a + 1, 1)] : [(0, 0), (1, 1)];
         }
-        return [(0, 0), (1, 1)];   // "tN": the chosen track as it comes (stereo)
+        return [(0, 0), (1, 1)];
     }
 }
 
@@ -295,6 +272,13 @@ internal static class Playlist
     }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    /// <summary>What the user can change in a playlist (not the probe results): compared at exit with the state at program start.</summary>
+    public static string Fingerprint(IEnumerable<Cue> cues, int fadeMs) => JsonSerializer.Serialize(new
+    {
+        FadeMs = CuePlayer.Fade.Normalize(fadeMs),
+        Cues = cues.Select(c => new { c.Id, c.JumpTo, c.Name, c.Path, c.EndAction, c.Audio, c.StillSeconds }),
+    });
 
     public static void Save(string file, IEnumerable<Cue> cues, int fadeMs)
     {
@@ -369,7 +353,8 @@ internal sealed class ShowSettings
     public string Format { get; set; } = "1080p50";
     public const string DefaultSourceName = "fast video player";
     public string SourceName { get; set; } = DefaultSourceName;
-    public bool Ndi { get; set; } = true;
+    // NDI or OMT, never both (Peter 2026-12-06); OMT is built in, so it is the default
+    public bool Ndi { get; set; }
     public bool Omt { get; set; } = true;
     public bool Sdi { get; set; }
     public string SdiPort { get; set; } = "";   // display name of the DeckLink device (empty = the first one)
@@ -433,6 +418,8 @@ internal sealed class ShowStore
                 var show = JsonSerializer.Deserialize<Show>(File.ReadAllText(_file)) ?? new Show();
                 // the old default NDI/OMT name becomes the new one (Peter 2026-11-25); a name chosen by hand stays
                 if (show.Settings.SourceName == "CuePlayer") show.Settings.SourceName = ShowSettings.DefaultSourceName;
+                // older show files had NDI and OMT both on: keep OMT only (one of the two since 0.1.0.67)
+                if (show.Settings.Ndi && show.Settings.Omt) show.Settings.Ndi = false;
                 return show;
             }
         }
@@ -479,12 +466,12 @@ internal sealed class ShowStore
         }
     }
 
-    /// <summary>Writes the show now if it changed (timer, and at exit). Never throws.</summary>
-    public void Flush()
+    /// <summary>Writes the show now if it changed (timer, and at exit). Never throws; false = it could not be written.</summary>
+    public bool Flush()
     {
         lock (_writeSync)
         {
-            lock (_saveSync) { if (!_dirty) return; _dirty = false; }
+            lock (_saveSync) { if (!_dirty) return true; _dirty = false; }
             string json;
             lock (_sync) json = JsonSerializer.Serialize(Show, Json);   // in memory only, the disk is written outside the lock
             try
@@ -492,6 +479,7 @@ internal sealed class ShowStore
                 var tmp = _file + ".tmp";
                 File.WriteAllText(tmp, json);
                 File.Move(tmp, _file, true);
+                return true;
             }
             catch (Exception e)
             {
@@ -501,6 +489,7 @@ internal sealed class ShowStore
                     _dirty = true;
                     _saveTimer?.Change(RetryDelayMs, Timeout.Infinite);
                 }
+                return false;
             }
         }
     }

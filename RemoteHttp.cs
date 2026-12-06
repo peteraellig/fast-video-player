@@ -11,7 +11,7 @@ namespace CuePlayer;
 /// Off by default. "local" listens on 127.0.0.1 / ::1 only, "network" on all interfaces, optionally only for listed client IPs.
 /// Commands work with GET (Companion "Generic HTTP", vMix scripts, a browser link) and POST; GET /api/state and /api/cues give the state.
 /// A small HTTP/1.1 server of its own on a TcpListener: HttpListener needs a URL ACL (admin) for anything but localhost.
-/// Commands go into the engine's queue like the window's buttons; nothing here touches libVLC.
+/// Commands go into the engine's queue like the window's buttons; nothing here touches the decks.
 /// </summary>
 internal sealed class RemoteHttp : IDisposable
 {
@@ -264,10 +264,10 @@ internal sealed class RemoteHttp : IDisposable
         "GET  /api/state                       what is on air, next, cued, times (poll this)",
         "GET  /api/cues                        the cue list",
         "GET  /api/cue/{n}  or  /api/cue/id/{id}   one cue (n = position in the list, 1 = first)",
-        "GET|POST /api/go                      play the NEXT cue (like the GO button)",
+        "GET|POST /api/go                      play the NEXT cue (like Play; ignored while playing)",
         "GET|POST /api/stop                    stop, cue the next one",
         "GET|POST /api/pause  /api/resume  /api/togglepause",
-        "GET|POST /api/next  /api/prev         play the next / previous cue",
+        "GET|POST /api/next  /api/prev         like the prev/next buttons",
         "GET|POST /api/last10                  jump to 10 s before the end",
         "GET|POST /api/seek/{ms}               jump in the cue on air",
         "GET|POST /api/fade/{ms}               fade time of the playlist (100-1000)",

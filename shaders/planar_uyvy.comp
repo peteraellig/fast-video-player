@@ -1,0 +1,84 @@
+#version 450
+// Planar YUV picture decoded on the CPU (4:2:0 / 4:2:2 / 4:4:4, 8 bit or 10/12 bit in 16-bit samples; e.g. deinterlaced MPEG-2 /
+// H.264, AV1, magicyuv), uploaded plane by plane into one buffer -> 8-bit UYVY at the output size. Fitted and filtered like
+// yuv420_uyvy.comp and the CPU PictureScaler (aspect kept, black bars, tent filter widened by the scale when the picture gets
+// smaller); used only when the picture is scaled (same size = the CPU copy, cheaper). Full range is mapped to limited.
+// planar_uyvy.spv is this file compiled with shaderc (compute stage, default options); recompile it after a change.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) readonly buffer In { uint src[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer Out { uint data[]; };
+// srcW/srcH: luma size; outHalfW/outH: output pairs per row / rows; x0,y0,fw,fh: fitted picture in the output;
+// wide: 1 = 16-bit samples; uOff/vOff: first sample of the U / V plane; cw/ch: chroma plane size (samples per row = cw);
+// sx2/sy2: chroma subsampling shift (0 or 1); mul: factor to 10 bit (8 bit: 4, 10 bit: 1, 12 bit: 0.25, P010: 1/64); full: 1 = full range;
+// cstep: 1 = separate U and V planes, 2 = one plane of U/V pairs (NV12 / P010 from D3D11VA: vOff = uOff + 1)
+layout(push_constant) uniform P { uint srcW; uint srcH; uint outHalfW; uint outH; uint x0; uint y0; uint fw; uint fh;
+                                  uint wide; uint uOff; uint vOff; uint cw; uint ch; uint sx2; uint sy2; float mul; uint full; uint cstep; };
+
+// one sample in 10-bit units, limited range
+float raw(uint i) {
+    if (wide != 0u) { uint w = src[i >> 1]; return float((i & 1u) != 0u ? (w >> 16) : (w & 0xFFFFu)) * mul; }
+    return float((src[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu) * mul;
+}
+float lumaAt(int x, int y) { float v = raw(uint(y) * srcW + uint(x)); return full != 0u ? 64.0 + v * (876.0 / 1023.0) : v; }
+vec2 chromaAt(int x, int y) {
+    uint i = (uint(y) * cw + uint(x)) * cstep;
+    vec2 c = vec2(raw(uOff + i), raw(vOff + i));
+    return full != 0u ? 512.0 + (c - 512.0) * (896.0 / 1023.0) : c;
+}
+
+uint to8(float v10) { return min(uint(max(v10, 0.0) * 0.25 + 0.5), 255u); }
+
+float tapLuma(float cx, float cy, float rx, float ry) {
+    int xa = max(int(ceil(cx - rx)), 0), xb = min(int(floor(cx + rx)), int(srcW) - 1);
+    int ya = max(int(ceil(cy - ry)), 0), yb = min(int(floor(cy + ry)), int(srcH) - 1);
+    if (xa > xb) { xa = xb = clamp(int(round(cx)), 0, int(srcW) - 1); }
+    if (ya > yb) { ya = yb = clamp(int(round(cy)), 0, int(srcH) - 1); }
+    float sum = 0.0, wsum = 0.0;
+    for (int y = ya; y <= yb; y++) {
+        float wy = max(0.0, 1.0 - abs(float(y) - cy) / ry);
+        if (wy <= 0.0) continue;
+        for (int x = xa; x <= xb; x++) {
+            float wx = max(0.0, 1.0 - abs(float(x) - cx) / rx);
+            if (wx <= 0.0) continue;
+            sum += lumaAt(x, y) * wx * wy; wsum += wx * wy;
+        }
+    }
+    return wsum > 0.0 ? sum / wsum : 64.0;
+}
+
+vec2 tapChroma(float cx, float cy, float rx, float ry) {
+    int xa = max(int(ceil(cx - rx)), 0), xb = min(int(floor(cx + rx)), int(cw) - 1);
+    int ya = max(int(ceil(cy - ry)), 0), yb = min(int(floor(cy + ry)), int(ch) - 1);
+    if (xa > xb) { xa = xb = clamp(int(round(cx)), 0, int(cw) - 1); }
+    if (ya > yb) { ya = yb = clamp(int(round(cy)), 0, int(ch) - 1); }
+    vec2 sum = vec2(0.0); float wsum = 0.0;
+    for (int y = ya; y <= yb; y++) {
+        float wy = max(0.0, 1.0 - abs(float(y) - cy) / ry);
+        if (wy <= 0.0) continue;
+        for (int x = xa; x <= xb; x++) {
+            float wx = max(0.0, 1.0 - abs(float(x) - cx) / rx);
+            if (wx <= 0.0) continue;
+            sum += chromaAt(x, y) * wx * wy; wsum += wx * wy;
+        }
+    }
+    return wsum > 0.0 ? sum / wsum : vec2(512.0);
+}
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= outHalfW || p.y >= outH) return;
+    uint idx = p.y * outHalfW + p.x;
+    uint ox = p.x * 2u;
+    if (ox < x0 || ox >= x0 + fw || p.y < y0 || p.y >= y0 + fh) { data[idx] = 0x10801080u; return; }   // black bar
+    uint lx = ox - x0, ly = p.y - y0;
+    float sx = float(srcW) / float(fw), sy = float(srcH) / float(fh);
+    float rx = max(sx, 1.0), ry = max(sy, 1.0);
+    float cy = (float(ly) + 0.5) * sy - 0.5;
+    float ya = tapLuma((float(lx) + 0.5) * sx - 0.5, cy, rx, ry);
+    float yb = tapLuma((float(lx + 1u) + 0.5) * sx - 0.5, cy, rx, ry);
+    // one chroma pair per output pair (UYVY): output chroma x = lx / 2 covers 2 output pixels
+    float csx = sx * 2.0 / float(1u << sx2), csy = sy / float(1u << sy2);
+    float ccx = (float(lx / 2u) + 0.5) * csx - 0.5, ccy = (float(ly) + 0.5) * csy - 0.5;
+    vec2 c = tapChroma(ccx, ccy, max(csx, 1.0), max(csy, 1.0));
+    data[idx] = to8(c.x) | (to8(ya) << 8) | (to8(c.y) << 16) | (to8(yb) << 24);
+}

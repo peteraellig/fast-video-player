@@ -1,13 +1,14 @@
-# fast video player 0.1.0.45
+# fast video player 0.1.0.72
 
 A Windows playout tool for single clips or a cue list. It sends video and audio over **NDI**, **OMT**, **HDMI** and **SDI** (Blackmagic DeckLink / UltraStudio), with local audio monitoring.
 
-**[Download the Windows x64 installer · version 0.1.0.45](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.45/FastVideoPlayer-Setup-0.1.0.45.exe)**
+**[Download the Windows x64 installer · version 0.1.0.72](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.72/FastVideoPlayer-Setup-0.1.0.72.exe)**
 
 ![CuePlayer main screen with cue list and video preview](logo/Mainscreen.png)
 
 ## Features
 
+- **UHD playback and upscaling.** The player uses the GPU for video decoding and scaling where supported, reducing CPU load on less powerful PCs. If playback repeatedly misses the selected output rate or drops frames, the player warns you and suggests a smaller output format or moving the OMT/NDI receiver to another PC.
 - **Cue list.** Save playlists as `.cuelist` files. Reorder clips by dragging them, using the ▲ and ▼ buttons, or pressing Alt + arrow keys.
 - **First frame ready.** When playback is stopped, the selected clip's first frame appears on all outputs.
 - **End actions per clip.** Choose Hold last, Black, Cut next, Fade next, Loop or Loop fade, jump or jump fade. The playlist stores the fade time (100–1000 ms). With Jump, you can loop parts of or the entire playlist indefinitely.
@@ -25,14 +26,14 @@ Under /api and in the player’s Help window, you will find all the URLs with ex
 | --- | --- |
 | Video containers | `.mp4`, `.mov`, `.m4v`, `.mkv`, `.mxf`, `.avi`, `.wmv`, `.webm`, `.mpg`, `.mpeg`, `.ts`, `.m2ts`, `.mts`, `.flv` |
 | Audio-only files | `.mp3`, `.wav`, `.aac`, `.m4a`, `.flac` |
-| Video codecs via libVLC | H.264, H.265/HEVC, MPEG-2 (including XDCAM in MXF), ProRes, DNxHD/DNxHR, MJPEG, DV, VP8/VP9, AV1, WMV/VC-1 |
+| Video codecs via FFmpeg | H.264, H.265/HEVC, MPEG-2 (including XDCAM in MXF), ProRes, DNxHD/DNxHR, MJPEG, DV, VP8/VP9, AV1, WMV/VC-1 |
 | vMix recordings | VMX1 video, decoded with libvmx |
 | Audio codecs | PCM, AAC, MP3, AC-3, FLAC, Opus |
 | Still Images | JPG, JPEG, PNG, BMP, GIF (only first image), TIFF / TIF
 
-For files with several audio tracks or more than two channels, FFmpeg reads the channels in the file's own order. This requires 48 kHz audio.
+FFmpeg reads all audio tracks together, in the file's own channel order (other sample rates than 48 kHz are converted). Interlaced files are deinterlaced.
 
-The codec list includes formats libVLC normally handles. The combinations below have been tested with real files. When you add a file, the player checks it and shows “not supported” if it cannot decode the picture.
+The codec list includes formats FFmpeg normally handles. The combinations below have been tested with real files. When you add a file, the player checks it and shows “not supported” if it cannot decode the picture.
 
 ## Tested
 

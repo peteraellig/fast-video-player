@@ -4,7 +4,7 @@ namespace CuePlayer;
 
 /// <summary>
 /// libvmx (OMT SDK, MIT, shipped next to libomt.dll): the VMX codec that vMix records with (fourcc VMX1).
-/// libVLC and FFmpeg cannot decode it; FFmpeg still demuxes the packets from the AVI.
+/// FFmpeg cannot decode it; FFmpeg still demuxes the packets from the AVI.
 /// </summary>
 internal static unsafe class VmxNative
 {

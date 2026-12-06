@@ -44,7 +44,7 @@ internal static unsafe class VmxProbe
             int e2 = VmxNative.VMX_DecodeUYVY(vmx, (byte*)buf, w * 2);
             double ms = sw.Elapsed.TotalMilliseconds;
             sumMs += ms; maxMs = Math.Max(maxMs, ms);
-            if (n < 3 || e1 != 0 || e2 != 0) Console.WriteLine($"packet {n}: {pkt->size} bytes pts {pkt->pts} load {e1} decode {e2} {ms:0.0} ms, mid luma {((byte*)buf)[(h / 2 * w + w / 2) * 2 + 1]}");
+            if (n < 3 || n % 25 == 0 || e1 != 0 || e2 != 0) Console.WriteLine($"packet {n}: {pkt->size} bytes pts {pkt->pts} load {e1} decode {e2} {ms:0.0} ms, mid luma {((byte*)buf)[(h / 2 * w + w / 2) * 2 + 1]}");
             if (n == 50) Save(buf, w, h, Path.Combine(Path.GetTempPath(), "cueplayer_vmx.png"));
             n++;
             ffmpeg.av_packet_unref(pkt);

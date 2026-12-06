@@ -26,3 +26,5 @@
 /publish/
 /setup/app/
 !/LICENSE
+!/shaders/*.comp
+!/shaders/*.spv

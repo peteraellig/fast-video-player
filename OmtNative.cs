@@ -79,7 +79,10 @@ internal sealed class OmtSender : IDisposable
         Address = n > 1 ? Encoding.UTF8.GetString(buf, 0, n - 1) : name;
     }
 
-    public int Connections => OmtNative.omt_send_connections(_handle);
+    // see NdiSender: never ask a destroyed sender (the window thread asks while the outputs may be rebuilt)
+    private readonly object _life = new();
+    private bool _disposed;
+    public int Connections { get { lock (_life) return _disposed ? 0 : OmtNative.omt_send_connections(_handle); } }
 
     /// <summary>Sends one UYVY picture. <paramref name="timestamp"/> is in 100 ns units; the caller paces the sending.</summary>
     public int SendVideo(IntPtr pixels, OutputFormat f, long timestamp)
@@ -123,5 +126,5 @@ internal sealed class OmtSender : IDisposable
         }
     }
 
-    public void Dispose() => OmtNative.omt_send_destroy(_handle);
+    public void Dispose() { lock (_life) { if (_disposed) return; _disposed = true; OmtNative.omt_send_destroy(_handle); } }
 }

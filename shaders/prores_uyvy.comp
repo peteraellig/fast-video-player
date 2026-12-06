@@ -1,0 +1,60 @@
+#version 450
+// 10-bit planar 4:2:2 (ProRes decoded by FFmpeg on the GPU, one R16 image per plane) -> 8-bit UYVY at the output size.
+// The picture is fitted into the output (aspect kept, black bars). Same size = plain copy. Other sizes: tent filter, widened by the
+// scale when the picture gets smaller (so 4K -> HD averages instead of skipping pixels) - same filter as ProResVideo.CpuScale.
+// prores_uyvy.spv is this file compiled with shaderc (compute stage, default options); recompile it after a change.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, r16) uniform readonly image2D imY;
+layout(set = 0, binding = 1, r16) uniform readonly image2D imU;
+layout(set = 0, binding = 2, r16) uniform readonly image2D imV;
+layout(set = 0, binding = 3, std430) writeonly buffer Out { uint data[]; };
+// srcW/srcH: decoded picture (luma); outHalfW/outH: output pairs per row / rows; x0,y0,fw,fh: fitted picture in the output (x0, fw even)
+layout(push_constant) uniform P { uint srcW; uint srcH; uint outHalfW; uint outH; uint x0; uint y0; uint fw; uint fh; uint shift; };
+
+uint to8(float v16) { return min(uint(v16 + 0.5) >> shift, 255u); }
+
+// filtered sample of one plane at source position (cx, cy) in pixels; rx, ry = filter radius (1 = bilinear)
+float tap(int plane, float cx, float cy, float rx, float ry, ivec2 size) {
+    int xa = max(int(ceil(cx - rx)), 0), xb = min(int(floor(cx + rx)), size.x - 1);
+    int ya = max(int(ceil(cy - ry)), 0), yb = min(int(floor(cy + ry)), size.y - 1);
+    if (xa > xb) { xa = xb = clamp(int(round(cx)), 0, size.x - 1); }
+    if (ya > yb) { ya = yb = clamp(int(round(cy)), 0, size.y - 1); }
+    float sum = 0.0, wsum = 0.0;
+    for (int y = ya; y <= yb; y++) {
+        float wy = max(0.0, 1.0 - abs(float(y) - cy) / ry);
+        if (wy <= 0.0) continue;
+        for (int x = xa; x <= xb; x++) {
+            float wx = max(0.0, 1.0 - abs(float(x) - cx) / rx);
+            if (wx <= 0.0) continue;
+            float v = plane == 0 ? imageLoad(imY, ivec2(x, y)).r : plane == 1 ? imageLoad(imU, ivec2(x, y)).r : imageLoad(imV, ivec2(x, y)).r;
+            sum += v * wx * wy; wsum += wx * wy;
+        }
+    }
+    return wsum > 0.0 ? sum / wsum * 65535.0 : 0.0;
+}
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= outHalfW || p.y >= outH) return;
+    uint idx = p.y * outHalfW + p.x;
+    uint ox = p.x * 2u;
+    if (ox < x0 || ox >= x0 + fw || p.y < y0 || p.y >= y0 + fh) { data[idx] = 0x10801080u; return; }   // black bar
+    uint lx = ox - x0, ly = p.y - y0;
+    if (fw == srcW && fh == srcH) {
+        // same size: exact copy
+        float y0v = imageLoad(imY, ivec2(lx, ly)).r * 65535.0, y1v = imageLoad(imY, ivec2(lx + 1u, ly)).r * 65535.0;
+        float uv = imageLoad(imU, ivec2(lx / 2u, ly)).r * 65535.0, vv = imageLoad(imV, ivec2(lx / 2u, ly)).r * 65535.0;
+        data[idx] = to8(uv) | (to8(y0v) << 8) | (to8(vv) << 16) | (to8(y1v) << 24);
+        return;
+    }
+    float sx = float(srcW) / float(fw), sy = float(srcH) / float(fh);
+    float rx = max(sx, 1.0), ry = max(sy, 1.0);
+    float cy = (float(ly) + 0.5) * sy - 0.5;
+    ivec2 lumaSize = ivec2(srcW, srcH), chromaSize = ivec2(srcW / 2u, srcH);
+    float ya = tap(0, (float(lx) + 0.5) * sx - 0.5, cy, rx, ry, lumaSize);
+    float yb = tap(0, (float(lx + 1u) + 0.5) * sx - 0.5, cy, rx, ry, lumaSize);
+    float cx = (float(lx / 2u) + 0.5) * sx - 0.5;   // chroma: half width on both sides, same ratio
+    float u = tap(1, cx, cy, rx, ry, chromaSize);
+    float v = tap(2, cx, cy, rx, ry, chromaSize);
+    data[idx] = to8(u) | (to8(ya) << 8) | (to8(v) << 16) | (to8(yb) << 24);
+}

@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices;
-using LibVLCSharp.Shared;
 
 namespace CuePlayer;
 
 internal static class Program
 {
     [DllImport("kernel32.dll")] private static extern bool AttachConsole(int pid);
+    [DllImport("kernel32.dll")] private static extern int lstrlenA(IntPtr s);
+    [DllImport("kernel32.dll")] private static extern void RtlZeroMemory(IntPtr dst, nuint length);
+    [DllImport("kernel32.dll")] private static extern uint SetErrorMode(uint mode);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
 
@@ -13,6 +15,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         Directory.CreateDirectory(ShowStore.Folder);
+        // crashes leave a line in the log (native: DLL + offset; managed: the exception) - Peter's NUC showed only a system box
+        CrashLog.Install();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("UNHANDLED EXCEPTION (program ends): " + e.ExceptionObject);
         Still.CleanCache();
 
         // console modes for testing: --probe ADDRESS [seconds] [omt|ndi], --test FILE [seconds] [format]
@@ -26,14 +31,14 @@ internal static class Program
             Console.WriteLine();
             if (args[0] == "--duration")
             {
-                Core.Initialize();
                 using var e = new PlayerEngine(new ShowStore(Path.Combine(Path.GetTempPath(), "cueplayer_test_show.json")));
                 for (int i = 1; i < args.Length; i++)
                 {
-                    Console.WriteLine($"{args[i]}: {e.ProbeDurationAsync(args[i]).GetAwaiter().GetResult()} ms; {e.ProbeTracksAsync(args[i]).GetAwaiter().GetResult()}");
+                    try { Console.WriteLine($"{args[i]}: {e.ProbeDurationAsync(args[i]).GetAwaiter().GetResult()} ms; {e.ProbeTracksAsync(args[i]).GetAwaiter().GetResult()}"); }
+                    catch (Exception ex) { Console.WriteLine($"{args[i]}: {ex.Message}"); }
                     var thumb = Thumbs.NameFor(args[i]);
                     bool isVmx = VmxVideo.IsVmx(args[i]);
-                    var check = isVmx ? (VmxVideo.Thumb(args[i], thumb) ? null : "VMX thumbnail failed") : e.CheckDecodableAsync(args[i], thumb).GetAwaiter().GetResult();
+                    var check = e.CheckDecodableAsync(args[i], thumb).GetAwaiter().GetResult();
                     Console.WriteLine($"  decode check: {check ?? "picture OK"}{(isVmx ? " (VMX)" : "")}; thumbnail {(Thumbs.Exists(thumb) ? Path.Combine(Thumbs.Folder, thumb) : "none")}");
                 }
                 Thread.Sleep(3000);
@@ -84,14 +89,23 @@ internal static class Program
         }
 
         Log.Write($"CuePlayer {typeof(Program).Assembly.GetName().Version} start");
+        CrashLog.ReportEarlierCrashes();
         Log.Step("process up to here");
-        Core.Initialize();
-        Log.Step("libVLC loaded");
         ApplicationConfiguration.Initialize();
         var store = new ShowStore();
         Log.Step("show file read");
         using var engine = new PlayerEngine(store);
         Log.Step("engine created");
+        // --cue ID (after a restart for new settings): that cue is chosen again, i.e. cued with its first picture, not playing
+        int at = Array.IndexOf(args, "--cue");
+        if (at >= 0 && at + 1 < args.Length && store.Read(s => s.Cues.Any(c => c.Id == args[at + 1]))) engine.Select(args[at + 1]);
+        else
+        {
+            // normal start with a list (Peter 2026-12-05: "startet immer schwarz"): the first cue whose file is there is chosen and
+            // cued - its first picture goes on the outputs, nothing plays
+            var firstCue = store.Read(s => s.Cues.FirstOrDefault(c => !c.Missing && File.Exists(c.Path))?.Id);
+            if (firstCue != null) { engine.Select(firstCue); Log.Write("start: first cue chosen and cued"); }
+        }
         Application.Run(new MainForm(engine, store));
         store.Flush();   // the last change may still wait for the save timer
         Log.Write("exit");
@@ -103,7 +117,20 @@ internal static class Program
     {
         if (args.Length < 2 || !File.Exists(args[1])) { Console.WriteLine("usage: CuePlayer --test FILE [seconds] [format] [endaction] [FILE2] [fadeSeconds]"); return 1; }
         int seconds = args.Length > 2 && int.TryParse(args[2], out var s) ? s : 10;
-        Core.Initialize();
+        if (Environment.GetEnvironmentVariable("CUEPLAYER_TEST_CRASHLOG") == "1")
+        {
+            // the crash logger: an access violation that the Windows DLL catches itself and a managed null reference - both must NOT be
+            // logged; with CUEPLAYER_TEST_CRASHLOG_REAL=1 also a real native crash (must be logged)
+            Console.WriteLine($"lstrlenA on a bad address: {lstrlenA((IntPtr)0x10)}");
+            if (Environment.GetEnvironmentVariable("CUEPLAYER_TEST_CRASHLOG_REAL") == "1")
+            {
+                // a real crash in native code on a thread of its own: the log must name ntdll / the thread, then the process ends
+                SetErrorMode(0x0002);   // SEM_NOGPFAULTERRORBOX: no Windows box on the test PC
+                new Thread(() => RtlZeroMemory((IntPtr)0x10, 16)) { Name = "crash test" }.Start();
+                Thread.Sleep(3000);
+            }
+            try { string? nul = Environment.GetEnvironmentVariable("CUEPLAYER_NO_SUCH_VAR"); Console.WriteLine(nul!.Length); } catch (NullReferenceException) { Console.WriteLine("managed null reference caught"); }
+        }
         var store = new ShowStore(Path.Combine(Path.GetTempPath(), "cueplayer_test_show.json"));
         store.Change(sh =>
         {
@@ -123,6 +150,12 @@ internal static class Program
             sh.Cues.Add(new Cue { Path = args[1], Name = Path.GetFileName(args[1]), EndAction = args.Length > 4 ? EndAction.Normalize(args[4]) : EndAction.Hold });
             // optional second file: tests "next" / "fade" transitions without a window
             if (args.Length > 5) sh.Cues.Add(new Cue { Path = args[5], Name = Path.GetFileName(args[5]), EndAction = EndAction.Hold });
+            // CUEPLAYER_TEST_MORE="file|file|...": more cues after FILE2; every cue but the last gets the first cue's end action (chains)
+            if (Environment.GetEnvironmentVariable("CUEPLAYER_TEST_MORE") is { Length: > 0 } more)
+            {
+                foreach (var m in more.Split('|', StringSplitOptions.RemoveEmptyEntries)) sh.Cues.Add(new Cue { Path = m, Name = Path.GetFileName(m), EndAction = EndAction.Hold });
+                for (int i = 1; i < sh.Cues.Count - 1; i++) sh.Cues[i].EndAction = sh.Cues[0].EndAction;
+            }
             if (args.Length > 6 && double.TryParse(args[6], System.Globalization.CultureInfo.InvariantCulture, out var fade)) sh.FadeMs = Fade.Normalize((int)(fade * 1000));
         });
         using var engine = new PlayerEngine(store);
@@ -151,6 +184,7 @@ internal static class Program
                 if (int.TryParse(Environment.GetEnvironmentVariable("CUEPLAYER_TEST_STILLSECS"), out var ss)) x.StillSeconds = Still.Normalize(ss);
                 x.DurationMs = x.IsStill ? x.StillSeconds * 1000L : ms; x.AudioTracks = tracks; x.HasVideo = video; x.AudioRates48 = rates48;
                 x.Vmx = video && VmxVideo.IsVmx(x.Path);
+                if (video) FfmpegVideo.Prepare(x.Path);
                 x.Audio = AudioChoice.Normalize(x == sh.Cues[0] && audio != null ? audio : x.Audio, x);
             });
             var cc = store.Read(sh => sh.Cues.First(q => q.Id == c.Id));

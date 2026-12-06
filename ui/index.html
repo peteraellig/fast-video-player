@@ -160,6 +160,12 @@
   .transport { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8px; }
   .transport .go { grid-column: 1 / 5; padding: 14px; font-size: 20px; font-weight: 700; letter-spacing: 1px; background: #3ccf5e; border: 2px solid #d4f7dc; color: #0b2547; }
   .transport .go:hover { background: #5be07a; border-color: #ffffff; }
+  /* ready (stopped / ended): PLAY in dark green with white text (Peter 2026-12-06); playing keeps the light green above and does nothing */
+  .transport .go.ready { background: #146b2a; border-color: #8fe6a6; color: #ffffff; }
+  .transport .go.ready:hover { background: #1b8436; border-color: #ffffff; }
+  .transport .go.ready small { color: #ffffff; }
+  .transport .go.busy { cursor: default; }
+  .transport .go.busy:hover { background: #3ccf5e; border-color: #d4f7dc; }
   /* Stop: dark red with a white square - differs from the light green GO by brightness too (Peter is partly colour-blind) */
   .transport #btnStop { background: #b3261e; border-color: #ff9b94; color: #ffffff; }
   .transport #btnStop:hover { background: #cf3328; border-color: #ffffff; }
@@ -221,11 +227,11 @@
       <div class="nowname" id="nowName"></div>
       <div class="seek" id="seek" title="Click to jump"><div class="fill" id="seekFill"></div></div>
       <div class="transport">
-        <button class="go" id="btnGo"><span id="goLabel">GO</span><small id="goName">—</small></button>
-        <button class="sym" id="btnPrev" title="Previous cue">⏮</button>
+        <button class="go" id="btnGo"><span id="goLabel">PLAY</span><small id="goName">—</small></button>
+        <button class="sym" id="btnPrev" title="Previous cue (playing: plays at once; stopped or paused: cued only)">⏮</button>
         <button class="sym" id="btnPause" title="Pause (P)">❚❚</button>
         <button class="sym" id="btnStop" title="Stop to black (Esc)">■</button>
-        <button class="sym" id="btnNext" title="Next cue">⏭</button>
+        <button class="sym" id="btnNext" title="Next cue (playing: plays at once; stopped or paused: cued only)">⏭</button>
       </div>
     </div>
 
@@ -238,7 +244,7 @@
         <label>Send as</label><div class="row wide"><label><input type="checkbox" id="fNdi"> NDI</label><label><input type="checkbox" id="fOmt"> OMT</label><label><input type="checkbox" id="fSdi"> SDI</label><label title="Full screen on a second monitor (HDMI, DisplayPort, ...)"><input type="checkbox" id="fHdmi"> HDMI</label></div>
         <label for="fSdiPort">SDI port</label><select id="fSdiPort" title="Blackmagic DeckLink / UltraStudio device"></select>
         <label for="fHdmiScreen" class="l2">HDMI screen</label><select id="fHdmiScreen" title="Monitor for the full-screen output (not the one with this window)"></select>
-        <label for="fGain">Audio level</label><div class="row wide"><input type="range" id="fGain" min="-30" max="12" step="0.5" style="flex:1"><span id="gainVal" style="width:64px;text-align:right">0 dB</span><button id="btnApply">Apply</button></div>
+        <label for="fGain">Audio level</label><div class="row wide"><input type="range" id="fGain" min="-30" max="12" step="0.5" style="flex:1"><span id="gainVal" style="width:64px;text-align:right">0 dB</span></div>
         <label for="fMonitor">Monitor</label>
         <div class="row wide"><select id="fMonitor" style="flex:1;min-width:0" title="Listen to the output sound on this PC (applies at once)"></select></div>
         <label for="fFade">Fade time</label>
@@ -276,7 +282,7 @@
     </div>
 
     <div class="card keys">
-      <kbd>Space</kbd> GO &nbsp; <kbd>Esc</kbd> Stop &nbsp; <kbd>P</kbd> Pause &nbsp; <kbd>L</kbd> Last 10 s &nbsp; <kbd>↑</kbd><kbd>↓</kbd> choose next &nbsp; <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> move chosen &nbsp; <kbd>Enter</kbd> play chosen &nbsp; <kbd>Del</kbd> remove chosen<br>
+      <kbd>Space</kbd> Play &nbsp; <kbd>Esc</kbd> Stop &nbsp; <kbd>P</kbd> Pause &nbsp; <kbd>L</kbd> Last 10 s &nbsp; <kbd>↑</kbd><kbd>↓</kbd> choose next &nbsp; <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> move chosen &nbsp; <kbd>Enter</kbd> play chosen &nbsp; <kbd>Del</kbd> remove chosen<br>
       Drag files or folders from Explorer into the list. Drag cues to reorder.
     </div>
   </aside>
@@ -289,29 +295,29 @@
     <ul>
       <li><b>Add media…</b> or drag files / folders from Explorer into the list. Videos, sound files and still pictures (jpg, png, bmp, gif, tif).</li>
       <li>Drag rows, the <b>▲ ▼</b> buttons or <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> to change the order. <b>New / Open / Save</b> handle playlists (<code>.cuelist</code>).</li>
-      <li>Tags beside each picture: <b>▶ PLAY</b> = on air, <b>● NEXT</b> = plays on the next GO (yellow frame), <b>■ CUED</b> = stopped, its first picture is already on the outputs,
+      <li>Tags beside each picture: <b>▶ PLAY</b> = on air, <b>● NEXT</b> = plays on the next Play (yellow frame), <b>■ CUED</b> = stopped, its first picture is already on the outputs,
         <b>◆ READY</b> = loaded in the background for a gapless follow-up, <b>⚠ MISSING</b> / <b>⚠ NO PICTURE</b> = file not found / picture format not supported.</li>
       <li>Per cue: <b>end action</b>, <b>audio</b> (channel pair, single channel on both sides, track, mute) or the <b>display time</b> of a still picture (1-30 s, ∞).</li>
     </ul>
     <h4>Playing</h4>
     <ul>
-      <li><b>GO</b> (<kbd>Space</kbd>) plays the NEXT cue and moves NEXT on. A click on a row chooses NEXT; while stopped its first picture goes on air at once, so nobody starts on black.</li>
-      <li><b>Stop</b> (<kbd>Esc</kbd>) stops the cue on air and cues the next one. <b>Pause</b> (<kbd>P</kbd>) freezes picture and sound. <b>⏮ ⏭</b> play the previous / next cue.</li>
+      <li><b>PLAY</b> (<kbd>Space</kbd>) plays the NEXT cue and moves NEXT on. While a cue plays it does nothing (pause, stop, double click or <kbd>Enter</kbd> still work); paused, it continues from the pause. A click on a row chooses NEXT; while stopped its first picture goes on air at once, so nobody starts on black.</li>
+      <li><b>Stop</b> (<kbd>Esc</kbd>) stops the cue on air and cues the next one. <b>Pause</b> (<kbd>P</kbd>) freezes picture and sound. <b>⏮ ⏭</b> while playing: play the previous / next cue at once; stopped or paused: cue it (first picture on air) without playing. A click on a row while playing makes it NEXT and loads it, so “Cut next” / “Fade next” play that cue.</li>
       <li><b>Last 10 s</b> (<kbd>L</kbd>) jumps to 10 s before the end. In the last 10 s a big countdown 10…1 shows over the preview.</li>
       <li>Double click or <kbd>Enter</kbd> plays the chosen cue at once (cut). Click the bar under the clock to jump.</li>
     </ul>
     <table>
-      <tr><td><b>Hold last</b></td><td>the last picture stays on air (choose another cue to release it)</td></tr>
-      <tr><td><b>Black</b></td><td>black until a cue is chosen</td></tr>
       <tr><td><b>Cut next</b></td><td>the next cue follows without a gap</td></tr>
       <tr><td><b>Fade next</b></td><td>the next cue fades in over the fade time (100-1000 ms, saved with the playlist)</td></tr>
+      <tr><td><b>Hold last</b></td><td>the last picture stays on air (choose another cue to release it)</td></tr>
       <tr><td><b>Loop / Loop fade</b></td><td>the cue repeats, with a cut or a fade into its own start</td></tr>
+      <tr><td><b>Black</b></td><td>black until a cue is chosen</td></tr>
       <tr><td><b>Jump (cut / fade)</b></td><td>another cue follows, chosen in the second dropdown (e.g. the last cue jumps to the first: the whole playlist repeats)</td></tr>
     </table>
     <h4>Outputs</h4>
     <ul>
-      <li><b>Settings</b>: output format, source name, send as <b>NDI</b> (needs the NDI runtime from NDI Tools), <b>OMT</b> (built in), <b>SDI</b> (Blackmagic DeckLink /
-        UltraStudio, Desktop Video driver) and <b>HDMI</b> (full screen on a second monitor). Output changes take effect with <b>Apply</b>: the player restarts and opens the outputs fresh (a playing cue stops).</li>
+      <li><b>Settings</b>: output format, source name, send as <b>NDI</b> (needs the NDI runtime from NDI Tools) or <b>OMT</b> (built in, only one of the two), <b>SDI</b> (Blackmagic DeckLink /
+        UltraStudio, Desktop Video driver) and <b>HDMI</b> (full screen on a second monitor). Output changes ask for confirmation right away: on <b>Yes</b> the player restarts with the new settings (a playing cue stops), keeps the cue list and cues the same clip again; press Play to play. Audio level applies at once.</li>
       <li><b>Audio level</b> applies to all outputs; <b>Monitor</b> plays the output sound on a sound card of this PC as well.</li>
       <li>The header shows the receivers per output (one receiver = one vMix input, for example).</li>
     </ul>
@@ -323,9 +329,9 @@
     <table>
       <tr><td><code>GET /api/state</code></td><td>on air (name, position, remaining time, countdown), next, cued, playlist, outputs</td></tr>
       <tr><td><code>GET /api/cues</code></td><td>the cue list (number, id, name, length, end action)</td></tr>
-      <tr><td><code>/api/go</code> <code>/api/stop</code></td><td>like the GO and Stop buttons</td></tr>
+      <tr><td><code>/api/go</code> <code>/api/stop</code></td><td>like the Play and Stop buttons (go does nothing while a cue plays)</td></tr>
       <tr><td><code>/api/pause</code> <code>/api/resume</code> <code>/api/togglepause</code></td><td>pause / play on (pause twice stays paused)</td></tr>
-      <tr><td><code>/api/next</code> <code>/api/prev</code></td><td>play the next / previous cue</td></tr>
+      <tr><td><code>/api/next</code> <code>/api/prev</code></td><td>like the ⏮ ⏭ buttons (playing: play at once; stopped or paused: cue only)</td></tr>
       <tr><td><code>/api/last10</code> <code>/api/seek/{ms}</code></td><td>jump to the last 10 s / to a position in ms</td></tr>
       <tr><td><code>/api/fade/{ms}</code></td><td>fade time of the playlist (100-1000)</td></tr>
       <tr><td><code>/api/cue/{n}/play</code></td><td>play cue n now (n = position in the list, 1 = first)</td></tr>
@@ -338,7 +344,7 @@
       <code>GET /api</code> lists all addresses. For safety, requests that another web page makes in a browser are refused
       (an address typed into the browser or a bookmark works, as do Companion, vMix, Stream Deck and scripts).</p>
     <h4>Examples</h4>
-    <p><b>Browser</b> - open the state or press GO:</p>
+    <p><b>Browser</b> - open the state or press Play:</p>
     <pre class="ex">{URL}/state
 {URL}/go</pre>
     <p><b>Bitfocus Companion</b> - module <b>Generic HTTP</b>, connection to the player PC; a button with the action <b>GET</b> and the address:</p>
@@ -369,10 +375,11 @@ let REMOTE_URL = 'http://<player-pc>:8095/api';   // set from the state; used in
 const send = (cmd, extra) => window.chrome.webview.postMessage(Object.assign({ cmd }, extra || {}));
 let S = null;                 // last state from the program
 let listKey = '';             // to rebuild the list only when it changed
-let settingsDirty = false;
+let settingsPending = false;   // an output change is with the program (question box open): do not overwrite the form
 let dragId = null;
 
-const END_LABELS = { hold: 'Hold last', stop: 'Black', next: 'Cut next', fade: 'Fade next', loop: 'Loop', loopfade: 'Loop fade', jump: 'Jump (cut)', jumpfade: 'Jump (fade)' };
+// order in the dropdown (Peter 2026-12-06): Cut next, Fade next, Hold last, Loop, Loop fade, Black, then the jumps
+const END_LABELS = { next: 'Cut next', fade: 'Fade next', hold: 'Hold last', loop: 'Loop', loopfade: 'Loop fade', stop: 'Black', jump: 'Jump (cut)', jumpfade: 'Jump (fade)' };
 const isJump = a => a === 'jump' || a === 'jumpfade';
 // the cue ends in a loop (no countdown): Loop / Loop fade, or a jump to itself
 const loops = c => c && (c.endAction === 'loop' || c.endAction === 'loopfade' || (isJump(c.endAction) && c.jumpTo === c.id));
@@ -417,6 +424,7 @@ window.chrome.webview.addEventListener('message', e => {
     render(m);
   }
   if (m.type === 'firewall') renderFirewall(m);
+  if (m.type === 'settingsDone') settingsPending = false;
 });
 
 // Windows firewall rule for the remote port (checked by the program on request, not every state message)
@@ -457,7 +465,8 @@ function render(s) {
     if ($('remSum').textContent !== sum) $('remSum').textContent = sum;
     REMOTE_URL = on ? r.split(' ')[0] : 'http://<player-pc>:' + (s.settings.remotePort || 8095) + '/api';
   }
-  $('listMsg').textContent = s.message || '';
+  $('listMsg').textContent = s.message || s.slow || '';
+  $('listMsg').title = s.message || s.slow || '';   // full text on hover (the line cuts long ones off)
   $('listName').textContent = s.playlist.name;
   $('listName').title = s.playlist.path || 'Not saved yet';
   $('listMod').textContent = s.playlist.modified ? '● unsaved changes' : '';
@@ -486,9 +495,9 @@ function render(s) {
     $('fRemotePort').disabled = $('fRemote').value === 'off';
     $('fRemoteAllow').disabled = $('fRemote').value !== 'network';
   }
-  if (first || !settingsDirty) {
+  if (first || !settingsPending) {
     $('fFormat').value = s.settings.format;
-    $('fName').value = s.settings.sourceName;
+    if (document.activeElement !== $('fName')) $('fName').value = s.settings.sourceName;
     $('fNdi').checked = s.settings.ndi;
     $('fOmt').checked = s.settings.omt;
     $('fSdi').checked = s.settings.sdi;
@@ -506,8 +515,10 @@ function render(s) {
     const shtml = scr.length ? scr.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('') : '<option value="">no second monitor</option>';
     if ($('fHdmiScreen').dataset.html !== shtml) { $('fHdmiScreen').innerHTML = shtml; $('fHdmiScreen').dataset.html = shtml; }
     $('fHdmiScreen').value = s.settings.hdmiScreen || (scr[0] && scr[0].id) || '';
-    $('fGain').value = s.settings.gainDb;
-    $('gainVal').textContent = (+s.settings.gainDb).toFixed(1) + ' dB';
+    if (document.activeElement !== $('fGain')) {
+      $('fGain').value = s.settings.gainDb;
+      $('gainVal').textContent = (+s.settings.gainDb).toFixed(1) + ' dB';
+    }
   }
 
   renderList(s);
@@ -585,7 +596,7 @@ function meterDraw() {
 }
 
 // Last 10 s (Peter): once a cue reaches them, its end time is taken once and the countdown runs on this PC's clock only - even seconds,
-// no more libVLC values. Pause freezes it, play continues from there; a jump (Last 10 s, seek, other cue) starts it again.
+// no position updates needed. Pause freezes it, play continues from there; a jump (Last 10 s, seek, other cue) starts it again.
 // Every seek (click in the bar, Last 10 s) and every new cue changes s.jump: the countdown then starts again from the new place,
 // however small the jump is (Peter: moved by hand from 9 to 7 s, the countdown must follow).
 let cd = { cue: null, jump: null, endAt: 0, frozen: null };
@@ -639,8 +650,14 @@ function renderClock(s) {
   $('btnPause').textContent = s.state === 'paused' ? '▶' : '❚❚';
   $('btnPause').title = s.state === 'paused' ? 'Continue (P)' : 'Pause (P)';
   const next = s.cues.find(c => c.id === s.selectedId) || s.cues[0];
-  $('goName').textContent = next ? next.name : '—';
-  $('goLabel').textContent = s.state === 'paused' ? 'PAUSED' : (s.state === 'playing' || s.state === 'starting') ? 'PLAYING' : 'GO';
+  const busy = s.state === 'playing' || s.state === 'starting';
+  // playing / paused: the name of the clip on air (Peter 2026-12-06: it showed the NEXT one under PLAYING); ready: the clip PLAY starts
+  const onAir = (busy || s.state === 'paused') && s.cues.find(c => c.id === s.currentId);
+  $('goName').textContent = onAir ? onAir.name : next ? next.name : '—';
+  $('goLabel').textContent = s.state === 'paused' ? 'PAUSED' : busy ? 'PLAYING' : 'PLAY';
+  // while a cue plays the button does nothing (the program ignores it too); dark green = ready to play
+  $('btnGo').classList.toggle('ready', !busy && s.state !== 'paused');
+  $('btnGo').classList.toggle('busy', busy);
 
   // progress bar of the playing row
   document.querySelectorAll('.cue .prog').forEach(p => p.style.width = '0');
@@ -776,10 +793,20 @@ $('seek').onclick = e => {
 };
 
 // ---------- settings ----------
-['fFormat', 'fName', 'fNdi', 'fOmt', 'fSdi', 'fSdiPort', 'fHdmi', 'fHdmiScreen', 'fGain'].forEach(id => $(id).addEventListener('input', () => {
-  settingsDirty = true;
-  $('gainVal').textContent = (+$('fGain').value).toFixed(1) + ' dB';
+// output settings apply on change: the program asks before a restart and answers with 'settingsDone'
+// NDI or OMT, never both (Peter 2026-12-06): ticking one unticks the other (neither is allowed, e.g. SDI only)
+$('fNdi').addEventListener('change', () => { if ($('fNdi').checked) $('fOmt').checked = false; });
+$('fOmt').addEventListener('change', () => { if ($('fOmt').checked) $('fNdi').checked = false; });
+['fFormat', 'fName', 'fNdi', 'fOmt', 'fSdi', 'fSdiPort', 'fHdmi', 'fHdmiScreen'].forEach(id => $(id).addEventListener('change', () => {
+  settingsPending = true;
+  send('settings', { format: $('fFormat').value, sourceName: $('fName').value, ndi: $('fNdi').checked, omt: $('fOmt').checked, sdi: $('fSdi').checked, sdiPort: $('fSdiPort').value, hdmi: $('fHdmi').checked, hdmiScreen: $('fHdmiScreen').value });
 }));
+$('fGain').addEventListener('input', () => {
+  $('gainVal').textContent = (+$('fGain').value).toFixed(1) + ' dB';
+  send('gain', { db: +$('fGain').value });
+});
+// released: give the focus back, so the keys work and the slider follows the saved value again
+$('fGain').addEventListener('change', () => $('fGain').blur());
 // the fade time belongs to the playlist: it applies at once (no Apply needed)
 $('fFade').addEventListener('change', () => { send('fade', { ms: +$('fFade').value }); $('fFade').blur(); });
 $('fMonitor').addEventListener('change', () => { send('monitor', { device: $('fMonitor').value }); $('fMonitor').blur(); });
@@ -809,11 +836,6 @@ makeFold('setCard', 'setHead', 'settingsFolded');
 makeFold('remCard', 'remHead', 'remoteFolded');
 // the NDI link opens in the normal browser (this window never leaves the program's own page)
 $('ndiLink').onclick = e => { e.preventDefault(); send('openNdi'); };
-$('btnApply').onclick = () => {
-  send('settings', { format: $('fFormat').value, sourceName: $('fName').value, ndi: $('fNdi').checked, omt: $('fOmt').checked, sdi: $('fSdi').checked, sdiPort: $('fSdiPort').value, hdmi: $('fHdmi').checked, hdmiScreen: $('fHdmiScreen').value, gainDb: +$('fGain').value });
-  settingsDirty = false;
-  flash('setMsg', 'Applied');
-};
 
 // ---------- keyboard ----------
 document.addEventListener('keydown', e => {

@@ -150,7 +150,11 @@ internal sealed unsafe class NdiSender : IDisposable
         if (_handle == IntPtr.Zero) throw new InvalidOperationException("NDIlib_send_create failed");
     }
 
-    public int Connections => NdiNative.Connections(_handle);
+    // the window asks for the connection count on its own thread: never after the sender is gone (0.1.0.62 - an earlier version
+    // crashed in SafeConnections while the outputs were rebuilt, found in the Windows event log)
+    private readonly object _life = new();
+    private bool _disposed;
+    public int Connections { get { lock (_life) return _disposed ? 0 : NdiNative.Connections(_handle); } }
 
     public void SendVideo(IntPtr pixels, OutputFormat f)
     {
@@ -187,5 +191,5 @@ internal sealed unsafe class NdiSender : IDisposable
         }
     }
 
-    public void Dispose() => NdiNative.SendDestroy(_handle);
+    public void Dispose() { lock (_life) { if (_disposed) return; _disposed = true; NdiNative.SendDestroy(_handle); } }
 }

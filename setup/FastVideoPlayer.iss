@@ -5,12 +5,12 @@
 ; The finished installer lands in ..\publish\.
 ;
 ; Layout on the target machine:
-;   C:\Program Files\fast video player     program, .NET runtime, libVLC, OMT, the control page (ui\), licences
+;   C:\Program Files\fast video player     program, .NET runtime, FFmpeg, OMT, the control page (ui\), licences
 ;   C:\ProgramData\CuePlayer               cue list + settings (show.json), log, WebView2 profile - writable for every user
 ;   Playlists (*.cuelist)                  wherever the user saves them (default: Documents)
 ;
 ; Not shipped: the NDI runtime (NDI Tools from ndi.video, like Kiosk3 LiveIn) - without it only OMT is sent.
-; Not needed: the Visual C++ runtime (libomt only uses the Universal C runtime of Windows 10/11, libVLC brings its own; checked with dumpbin).
+; Not needed: the Visual C++ runtime (libomt only uses the Universal C runtime of Windows 10/11; checked with dumpbin).
 
 #define AppName "fast video player"
 #define AppPublisher "Peter Aellig"
@@ -49,8 +49,13 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-; The published program, self-contained (ui\, licence\, libvlc\, libomt.dll and the icon are part of it).
+; The published program, self-contained (ui\, licence\, ffmpeg\, libomt.dll and the icon are part of it).
 Source: "app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; libVLC was removed in 0.1.0.59: an update over an older version deletes its files
+Type: filesandordirs; Name: "{app}\libvlc"
+Type: files; Name: "{app}\LibVLCSharp.dll"
 
 [Dirs]
 ; settings, cue list, log and the WebView2 profile: shared by all users of the PC, writable without administrator rights

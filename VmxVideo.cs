@@ -4,14 +4,12 @@ using FFmpeg.AutoGen;
 namespace CuePlayer;
 
 /// <summary>
-/// The picture of a VMX file (vMix recordings, fourcc VMX1; libVLC cannot decode it). libVLC still plays the file with ":no-video" and
-/// gives sound, play position, pause, jumps and the end as for any file. This reads the video packets with FFmpeg, decodes them with
-/// libvmx (intra-only, ~1.3 ms per 1080 picture) into a small ring at the output size, and hands out the picture that belongs to the
-/// deck's play position - the same idea as the FFmpeg sound of multi-track files.
+/// The picture of a VMX file (vMix recordings, fourcc VMX1; FFmpeg cannot decode it). This reads the video packets with FFmpeg, decodes
+/// them with libvmx (intra-only, ~1.3 ms per 1080 picture) into a small ring at the output size, and hands out the picture that belongs
+/// to the deck's play position. The sound comes from FfmpegAudio like for any file.
 /// </summary>
-internal sealed unsafe class VmxVideo : IDisposable
+internal sealed unsafe class VmxVideo : RingVideo
 {
-    private const int Slots = 8, Ahead = 5;
     private const uint TagVmx1 = 0x31584D56;   // 'V' 'M' 'X' '1'
 
     /// <summary>Does the file's first video stream use VMX? (FFmpeg reads the header only.)</summary>
@@ -75,36 +73,12 @@ internal sealed unsafe class VmxVideo : IDisposable
     }
 
     private readonly string _path;
-    private readonly OutputFormat _out;
-    private readonly int _bytes;
-    private readonly IntPtr[] _slot = new IntPtr[Slots];
-    private readonly long[] _slotFrame = new long[Slots];   // frame number in the slot, -1 = empty (guarded by _sync)
-    private readonly object _sync = new();
-    private int _pinned = -1;          // slot the output thread is sending (never overwritten or freed while pinned)
-    private long _want;                // frame the output asked for last
-    private long _next;                // next frame number the reader will decode (after a seek: the first one it keeps)
-    private long _seekTo = -1;
-    private long _lastServed = -1;
-    private double _fps = 25;
-    private readonly Thread _thread;
-    private volatile bool _stop;
-    public string? Error { get; private set; }
-    public int NewPictures;            // pictures handed out for the first time (for the "fps file" display)
 
-    /// <summary>Frame 0 has been decoded and is in the ring.</summary>
-    public event Action? FirstPicture;
-
-    public VmxVideo(string path, OutputFormat output)
+    public VmxVideo(string path, OutputFormat output) : base(output)
     {
         _path = path;
-        _out = output;
-        _bytes = output.Width * output.Height * 2;
-        for (int i = 0; i < Slots; i++) { _slot[i] = Marshal.AllocHGlobal(_bytes); _slotFrame[i] = -1; }
-        _thread = new Thread(ReadLoop) { IsBackground = true, Name = "vmx video", Priority = ThreadPriority.AboveNormal };
-        _thread.Start();
+        Start("vmx video", ReadLoop);
     }
-
-    private long FrameAt(long ms) => (long)Math.Floor(ms * _fps / 1000.0 + 0.001);
 
     private void ReadLoop()
     {
@@ -127,7 +101,9 @@ internal sealed unsafe class VmxVideo : IDisposable
             var rate = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
             if (rate.num > 0 && rate.den > 0) _fps = rate.num / (double)rate.den;
             double tb = ffmpeg.av_q2d(st->time_base);
-            vmx = VmxNative.VMX_Create(new VmxNative.VmxSize { Width = w, Height = h }, VmxNative.ProfileDefault, VmxNative.ColorSpaceBt709);
+            if (st->duration > 0 && st->duration != ffmpeg.AV_NOPTS_VALUE) VideoEndMs = (int)(st->duration * tb * 1000);
+            else if (fmt->duration > 0) VideoEndMs = (int)(fmt->duration / 1000);
+            vmx =VmxNative.VMX_Create(new VmxNative.VmxSize { Width = w, Height = h }, VmxNative.ProfileDefault, VmxNative.ColorSpaceBt709);
             if (vmx == IntPtr.Zero) { Error = "libvmx could not start"; return; }
             bool same = w == _out.Width && h == _out.Height;
             if (!same) decoded = Marshal.AllocHGlobal(w * h * 2);
@@ -142,14 +118,19 @@ internal sealed unsafe class VmxVideo : IDisposable
                 {
                     // intra-only codec: every packet is a picture of its own, so a jump needs no key frame search
                     ffmpeg.av_seek_frame(fmt, vs, (long)(seek / _fps / tb), ffmpeg.AVSEEK_FLAG_BACKWARD);
-                    lock (_sync) { _next = seek; for (int i = 0; i < Slots; i++) if (i != _pinned) _slotFrame[i] = -1; }
+                    lock (_sync) { _next = seek; ClearForSeek(); }
                     eof = false;
                 }
 
                 long next; lock (_sync) next = _next;
                 if (eof || next >= want + Ahead) { Thread.Sleep(2); continue; }
 
-                if (ffmpeg.av_read_frame(fmt, pkt) < 0) { eof = true; continue; }
+                if (ffmpeg.av_read_frame(fmt, pkt) < 0)
+                {
+                    eof = true;
+                    if (next > 0) VideoEndMs = (int)Math.Round(next * 1000.0 / _fps);   // the exact end: after the last picture
+                    continue;
+                }
                 if (pkt->stream_index != vs) { ffmpeg.av_packet_unref(pkt); continue; }
                 long pts = pkt->pts != ffmpeg.AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
                 long frame = pts == ffmpeg.AV_NOPTS_VALUE ? next : (long)Math.Round(pts * tb * _fps);
@@ -177,7 +158,7 @@ internal sealed unsafe class VmxVideo : IDisposable
                 if (e2 != 0) { Error ??= $"libvmx error {e2} at picture {frame}"; continue; }
                 if (!same) Fit((byte*)decoded, w, h, (byte*)_slot[slot]);
                 lock (_sync) { _slotFrame[slot] = frame; _next = frame + 1; }
-                if (frame == 0 && !firstDone) { firstDone = true; FirstPicture?.Invoke(); }
+                if (frame == 0 && !firstDone) { firstDone = true; RaiseFirstPicture(); }
             }
         }
         catch (Exception e) { Error = "VMX picture failed: " + e.Message; }
@@ -186,101 +167,33 @@ internal sealed unsafe class VmxVideo : IDisposable
             if (pkt != null) ffmpeg.av_packet_free(&pkt);
             if (vmx != IntPtr.Zero) VmxNative.VMX_Destroy(vmx);
             if (decoded != IntPtr.Zero) Marshal.FreeHGlobal(decoded);
+            if (_planes != null) { NativeMemory.Free(_planes); _planes = null; }
             if (fmt != null) ffmpeg.avformat_close_input(&fmt);
             if (Error != null) Log.Write($"vmx {Path.GetFileName(_path)}: {Error}");
         }
     }
 
-    /// <summary>Another picture size than the output: scaled to fit (nearest pixel pair), black bars around.</summary>
-    private void Fit(byte* src, int w, int h, byte* dst)
-    {
-        int ow = _out.Width, oh = _out.Height;
-        double scale = Math.Min(ow / (double)w, oh / (double)h);
-        int fw = ((int)(w * scale)) & ~1, fh = (int)(h * scale);
-        int x0 = ((ow - fw) / 2) & ~1, y0 = (oh - fh) / 2;
-        uint* d32 = (uint*)dst;
-        for (int i = 0; i < _bytes / 4; i++) d32[i] = 0x10801080;
-        for (int y = 0; y < fh; y++)
-        {
-            int sy = Math.Min(h - 1, (int)(y / scale));
-            uint* srow = (uint*)(src + sy * w * 2);
-            uint* drow = (uint*)(dst + (y0 + y) * ow * 2) + x0 / 2;
-            for (int x = 0; x < fw / 2; x++) drow[x] = srow[Math.Min(w / 2 - 1, (int)(x * 2 / scale) / 2)];
-        }
-    }
-
-    /// <summary>Frame 0 into dst (the deck's first picture). False = not decoded (yet).</summary>
-    public bool CopyFrame0(IntPtr dst, int bytes)
-    {
-        lock (_sync)
-        {
-            if (bytes != _bytes) return false;
-            for (int i = 0; i < Slots; i++)
-                if (_slotFrame[i] == 0) { Buffer.MemoryCopy((void*)_slot[i], (void*)dst, bytes, bytes); return true; }
-            return false;
-        }
-    }
-
-    /// <summary>The picture for play position ms into dst (Hold: the deck keeps it after the reader is gone). False = none.</summary>
-    public bool CopyAt(long ms, IntPtr dst, int bytes)
-    {
-        long want = FrameAt(ms);
-        lock (_sync)
-        {
-            if (bytes != _bytes) return false;
-            int best = -1;
-            for (int i = 0; i < Slots; i++)
-                if (_slotFrame[i] >= 0 && _slotFrame[i] <= want && (best < 0 || _slotFrame[i] > _slotFrame[best])) best = i;
-            if (best < 0 || _slot[best] == IntPtr.Zero) return false;
-            Buffer.MemoryCopy((void*)_slot[best], (void*)dst, bytes, bytes);
-            return true;
-        }
-    }
-
-    public bool HasPicture { get { lock (_sync) { foreach (var f in _slotFrame) if (f >= 0) return true; return false; } } }
+    private static readonly FfmpegVideo.SrcFormat Planar422 = new(1, 0, 1, 4, false);
+    private readonly PictureScaler _scaler = new();
+    private byte* _planes;   // the decoded UYVY split into Y, U, V (8 bit 4:2:2) for the scaler
 
     /// <summary>
-    /// Output thread: the picture for play position <paramref name="ms"/> (the newest decoded one not after it), pinned until
-    /// <see cref="Release"/>. Asks the reader to jump when the position is outside what it has.
+    /// Another picture size than the output: fitted with bars, tent filter on all cores (PictureScaler, as for FFmpeg pictures).
+    /// Before 0.1.0.56 it was nearest pixel pair on one core - HD VMX on a UHD output fell behind (pictures missed, late start).
     /// </summary>
-    public IntPtr Acquire(long ms, out long serial)
+    private void Fit(byte* src, int w, int h, byte* dst)
     {
-        long want = FrameAt(ms);
-        lock (_sync)
-        {
-            _want = want;
-            int best = -1;
-            long lo = long.MaxValue, hi = long.MinValue;
-            for (int i = 0; i < Slots; i++)
-            {
-                long f = _slotFrame[i];
-                if (f < 0) continue;
-                lo = Math.Min(lo, f); hi = Math.Max(hi, f);
-                if (f <= want && (best < 0 || f > _slotFrame[best])) best = i;
-            }
-            // jumped back, or far ahead of what is decoded (seek, Last 10 s): the reader starts again at the wanted picture
-            if (_seekTo < 0 && (lo == long.MaxValue ? want != _next && want > 0 : want < lo || want > Math.Max(hi, _next) + _fps))
-                _seekTo = want;
-            if (best < 0) { serial = _lastServed; _pinned = -1; return IntPtr.Zero; }
-            long frame = _slotFrame[best];
-            if (frame != _lastServed) { _lastServed = frame; NewPictures++; }
-            _pinned = best;
-            serial = frame;
-            return _slot[best];
-        }
-    }
+        int cw = w / 2;
+        if (_planes == null) _planes = (byte*)NativeMemory.Alloc((nuint)(w * h * 2));
+        byte* py = _planes, pu = _planes + w * h, pv = pu + cw * h;
+        Parallel.For(0, h, PictureScaler.Rows, Split);
+        _scaler.Scale(py, pu, pv, w, cw, cw, Planar422, dst, PictureFit.For(w, h, 1, 1, _out.Width, _out.Height), _out.Width, _out.Height);
 
-    public void Release() { lock (_sync) _pinned = -1; }
-
-    public void Dispose()
-    {
-        _stop = true;
-        _thread.Join(2000);
-        lock (_sync)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        void Split(int row)
         {
-            // the output thread may still send the pinned picture: wait a moment for it
-            for (int k = 0; k < 50 && _pinned >= 0; k++) { Monitor.Wait(_sync, 2); }
-            for (int i = 0; i < Slots; i++) { if (_slot[i] != IntPtr.Zero) Marshal.FreeHGlobal(_slot[i]); _slot[i] = IntPtr.Zero; _slotFrame[i] = -1; }
+            byte* s = src + (long)row * w * 2, y = py + (long)row * w, u = pu + (long)row * cw, v = pv + (long)row * cw;
+            for (int x = 0; x < cw; x++, s += 4) { u[x] = s[0]; y[2 * x] = s[1]; v[x] = s[2]; y[2 * x + 1] = s[3]; }
         }
     }
 }

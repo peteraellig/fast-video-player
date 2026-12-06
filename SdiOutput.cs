@@ -82,14 +82,27 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
         return first;   // no name chosen yet, or the chosen one is gone: take the first
     }
 
-    public SdiOutput(string port, OutputFormat fmt)
+    /// <summary>
+    /// Can the port send this format? Null = no device at all. Opens and frees the device on its own pool thread (COM: freed where it was
+    /// opened, and not on the window's STA thread).
+    /// </summary>
+    public static bool? Supports(string port, OutputFormat fmt) => Task.Run<bool?>(() =>
     {
-        var output = Find(port, out var name) ?? throw new InvalidOperationException("no SDI device found");
-        _output = output;
-        PortName = name;
+        try
+        {
+            var o = Find(port, out _);
+            if (o == null) return null;
+            try { return FindMode(o, fmt, out _, out _) != null; }
+            finally { Marshal.FinalReleaseComObject(o); }
+        }
+        catch (Exception e) { Debug.WriteLine("DeckLink not available: " + e.Message); return null; }
+    }).GetAwaiter().GetResult();
 
-        // the card's own mode for this format: same size, same frame rate, same scan
-        _output.GetDisplayModeIterator(out var modes);
+    /// <summary>The card's own mode for this format: same size, same frame rate, same scan. Null = the card has none.</summary>
+    private static _BMDDisplayMode? FindMode(IDeckLinkOutput output, OutputFormat fmt, out long duration, out long timeScale)
+    {
+        duration = 0; timeScale = 0;
+        output.GetDisplayModeIterator(out var modes);
         _BMDDisplayMode? found = null;
         while (found == null)
         {
@@ -101,13 +114,23 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
             bool interlaced = dom is _BMDFieldDominance.bmdLowerFieldFirst or _BMDFieldDominance.bmdUpperFieldFirst;
             if (m.GetWidth() == fmt.Width && m.GetHeight() == fmt.Height && interlaced == fmt.Interlaced && scale * fmt.RateD == dur * fmt.RateN)
             {
-                _output.DoesSupportVideoMode(_BMDVideoConnection.bmdVideoConnectionUnspecified, m.GetDisplayMode(), _BMDPixelFormat.bmdFormat8BitYUV,
+                output.DoesSupportVideoMode(_BMDVideoConnection.bmdVideoConnectionUnspecified, m.GetDisplayMode(), _BMDPixelFormat.bmdFormat8BitYUV,
                     _BMDVideoOutputConversionMode.bmdNoVideoOutputConversion, _BMDSupportedVideoModeFlags.bmdSupportedVideoModeDefault, out _, out var ok);
-                if (ok != 0) { found = m.GetDisplayMode(); _duration = dur; _scale = scale; }
+                if (ok != 0) { found = m.GetDisplayMode(); duration = dur; timeScale = scale; }
             }
             Marshal.ReleaseComObject(m);
         }
         Marshal.ReleaseComObject(modes);
+        return found;
+    }
+
+    public SdiOutput(string port, OutputFormat fmt)
+    {
+        var output = Find(port, out var name) ?? throw new InvalidOperationException("no SDI device found");
+        _output = output;
+        PortName = name;
+
+        var found = FindMode(_output, fmt, out _duration, out _scale);
         if (found == null)
         {
             Marshal.FinalReleaseComObject(_output);

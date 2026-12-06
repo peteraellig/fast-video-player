@@ -2,13 +2,12 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using LibVLCSharp.Shared;
 
 namespace CuePlayer;
 
 /// <summary>
-/// Plays the cues with two libVLC decks (A/B) and sends the result as NDI and OMT.
-/// libVLC decodes and paces each file and hands every picture (UYVY, already at output size) and the sound to the deck.
+/// Plays the cues with two decks (A/B) and sends the result as NDI, OMT, SDI and HDMI.
+/// Each deck reads its file with FFmpeg (picture ring at output size, UYVY; sound ring) and follows the output picture count (OutputClock).
 /// A separate output thread runs on its own clock at the output frame rate: it sends the newest picture of the deck on air
 /// (repeating it when the media is slower, black when stopped) and exactly one frame's worth of sound per picture.
 /// Transitions: the next cue starts on the other deck; the output switches when that deck has its first picture (cut), or mixes
@@ -22,10 +21,9 @@ internal sealed class PlayerEngine : IDisposable
     private const long PrerollLeadMs = 2500;                    // load the next cue this long before it is needed
 
     private readonly ShowStore _store;
-    private readonly LibVLC _vlc;
     private readonly Deck[] _decks;
 
-    // all player commands run one after another on this thread (libVLC calls can block for a moment, and must never run inside a libVLC event)
+    // all player commands run one after another on this thread (loading / stopping a deck can block for a moment)
     private readonly BlockingCollection<Action> _commands = new();
     private readonly Thread _commandThread;
     private readonly System.Threading.Timer _autoTimer;
@@ -52,43 +50,41 @@ internal sealed class PlayerEngine : IDisposable
     private int _snapRequest;               // Stop asks the output thread to freeze the picture on air into _cuedFrame
     private readonly ManualResetEventSlim _snapDone = new(false);
     private float _gain = 1f;
-    private volatile string? _lastDecodeError;
-
-    private readonly Deck _checker;
-    private static readonly OutputFormat CheckFormat = new("check", 160, 90, 25, 1, false);
+    private static readonly OutputFormat CheckFormat = new("check", Thumbs.Width, Thumbs.Height, 25, 1, false);
     private readonly SemaphoreSlim _checkLock = new(1, 1);
 
     /// <summary>
-    /// Plays a file with a video track on the small check player until its first picture (up to 4 s). No picture = the format is not
-    /// supported by libVLC (e.g. VMX1 from vMix): returns the reason, else null. One check at a time.
+    /// Decodes the first picture of a file with the same picture reader that plays it (up to 4 s). No picture = the format is not
+    /// supported: returns the reason, else null. The picture (160x90, letterboxed like on air) is also the thumbnail of the cue list.
+    /// A few at a time (each reader has its own thread).
     /// </summary>
     public async Task<string?> CheckDecodableAsync(string path, string? thumbName = null)
     {
         await _checkLock.WaitAsync();
         try
         {
-            _lastDecodeError = null;
-            var got = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnPicture(Deck d, int s) => got.TrySetResult(true);
-            _checker.PrerollPicture += OnPicture;
-            try
+            return await Task.Run(() =>
             {
-                _checker.Load(_vlc, new Cue { Path = path, Name = Path.GetFileName(path), HasVideo = true }, CheckFormat, preroll: true);
-                bool ok = await Task.WhenAny(got.Task, Task.Delay(4000)) == got.Task;
-                // the first picture (160x90, letterboxed like on air) is also the thumbnail of the cue list
-                if (ok && thumbName != null)
+                var cue = new Cue { Path = path, Name = Path.GetFileName(path), HasVideo = true };
+                if (!cue.IsStill && !(cue.Vmx ?? VmxVideo.IsVmx(path)) && !FfmpegVideo.CanPlay(path)) return "not supported: " + FfmpegVideo.Why(path);
+                using var v = FfmpegVideo.Open(cue, CheckFormat);
+                var buf = Marshal.AllocHGlobal(Thumbs.Width * Thumbs.Height * 2);
+                try
                 {
-                    var buf = Marshal.AllocHGlobal(Thumbs.Width * Thumbs.Height * 2);
-                    try { if (_checker.CopyFirstPicture(buf, Thumbs.Width * Thumbs.Height * 2)) Thumbs.SaveUyvy(buf, thumbName); }
-                    finally { Marshal.FreeHGlobal(buf); }
+                    var until = Environment.TickCount64 + 4000;
+                    while (Environment.TickCount64 < until && v.Error == null)
+                    {
+                        if (v.CopyFrame0(buf, Thumbs.Width * Thumbs.Height * 2))
+                        {
+                            if (thumbName != null) Thumbs.SaveUyvy(buf, thumbName);
+                            return null;
+                        }
+                        Thread.Sleep(10);
+                    }
+                    return v.Error ?? "no picture could be decoded";
                 }
-                return ok ? null : (_lastDecodeError ?? "no picture could be decoded");
-            }
-            finally
-            {
-                _checker.PrerollPicture -= OnPicture;
-                await Task.Run(() => _checker.Stop());   // never stop a player on a libVLC thread
-            }
+                finally { Marshal.FreeHGlobal(buf); }
+            });
         }
         finally { _checkLock.Release(); }
     }
@@ -118,7 +114,38 @@ internal sealed class PlayerEngine : IDisposable
 
     // ---- measurements ----
     private int _sentThisSecond, _skipped;
+    private static readonly bool SlowTrace = Environment.GetEnvironmentVariable("CUEPLAYER_TEST_SLOW") == "1";
     private volatile int _sentFps, _decodedFps;
+
+    // ---- "this PC is too slow" (Peter 2026-12-05: 4K output + OMT player on the same small PC dropped pictures without a word) ----
+    // Measured, not guessed: once a second while a clip plays, a second is "bad" when the output skipped pictures, sent clearly fewer
+    // than its rate, or the picture reader left file pictures out, or OMT/NDI could not keep up (pictures dropped there). 3 bad seconds within 10 -> warning; 30 good seconds -> gone.
+    private volatile string _slow = "";
+    /// <summary>The too-slow warning text (empty = none) - the window shows it once as a box.</summary>
+    public string SlowWarning => _slow;
+    private int _slowBits, _slowGood, _lastSkipped;
+    private RingVideo? _slowRing;
+    private int _slowRingMissed;
+
+    private void CheckTooSlow(Deck a, bool black, OutputFormat fmt, int netDropped)
+    {
+        int skipped = Volatile.Read(ref _skipped), skDelta = skipped - _lastSkipped;
+        _lastSkipped = skipped;
+        var ring = a.Ring;
+        int missed = ring?.Missed ?? 0, missedDelta = ring != null && ring == _slowRing ? missed - _slowRingMissed : 0;
+        _slowRing = ring; _slowRingMissed = missed;
+        if (black || a.Mode != DeckMode.Playing) return;   // nothing on air: neither bad nor good
+        double rate = 1.0 / fmt.FrameSeconds;
+        bool bad = skDelta > 0 || _sentFps < rate * 0.95 || missedDelta > 0 || netDropped > 0;
+        _slowBits = ((_slowBits << 1) | (bad ? 1 : 0)) & 0x3FF;
+        _slowGood = bad ? 0 : _slowGood + 1;
+        if (_slow.Length == 0 && System.Numerics.BitOperations.PopCount((uint)_slowBits) >= 3)
+        {
+            _slow = $"⚠ This PC is too slow for {fmt.Id}: pictures are being dropped. Choose a smaller output format, or run the OMT/NDI receiver (player) on another PC.";
+            Log.Write($"too slow for {fmt.Id}: out {_sentFps} fps, output skipped +{skDelta}, file pictures missed +{missedDelta}, OMT/NDI pictures dropped {netDropped} in the last second");
+        }
+        else if (_slow.Length > 0 && _slowGood >= 30) { _slow = ""; _slowBits = 0; Log.Write("too slow warning cleared (30 s without drops)"); }
+    }
 
     // ---- preview: every new output picture (at the media's rate, every picture during a fade) as RGBA 640x360 for the window ----
     private readonly object _previewSync = new();
@@ -133,29 +160,13 @@ internal sealed class PlayerEngine : IDisposable
     /// The array is reused two pictures later, so copy it at once.</summary>
     public event Action<byte[], int, int>? PreviewReady;
 
-    // libVLC clock (microseconds) - the time base of the audio timestamps
-    private static unsafe delegate* unmanaged[Cdecl]<long> _vlcClock;
+    // the output's picture count: the decks' play positions run on it
+    private readonly OutputClock _clock = new();
 
     public PlayerEngine(ShowStore store)
     {
         _store = store;
-        _vlc = new LibVLC("--no-osd", "--no-video-title-show", "--no-sub-autodetect-file", "--no-spu", "--no-stats", "--no-snapshot-preview");
-        _vlc.Log += (_, e) =>
-        {
-            if (e.Level != LogLevel.Error) return;
-            // known and harmless (picture checked correct), but 63 % of all log lines (review 2026-11-27): not written
-            if (e.Message is { } msg && HarmlessVlcErrors.Any(h => msg.StartsWith(h, StringComparison.Ordinal))) return;
-            Log.Write($"vlc {e.Module}: {e.Message}");
-            // e.g. 'VLC could not decode the format "VMX1"' (vMix/OMT codec): shown when a cue gives no picture
-            if (e.Message?.Contains("could not decode the format", StringComparison.OrdinalIgnoreCase) == true) _lastDecodeError = e.Message;
-        };
-        LoadVlcClock();
-        Log.Step("libVLC instance created");
-
-        _decks = [new Deck(_vlc, "A"), new Deck(_vlc, "B")];
-        // a third, small player that only checks whether a new file's picture can be decoded (never on air)
-        _checker = new Deck(_vlc, "check");
-        _checker.Allocate(CheckFormat);
+        _decks = [new Deck("A", _clock), new Deck("B", _clock)];
         foreach (var d in _decks)
         {
             d.Ended += (deck, serial) => Post(() => OnEnd(deck, serial));
@@ -177,20 +188,6 @@ internal sealed class PlayerEngine : IDisposable
         }, null, 500, 40);
     }
 
-    // "set on top": the video output has no window (callbacks); "video converter": at every cue start, the picture is right anyway
-    private static readonly string[] HarmlessVlcErrors = ["Failed to set on top", "Failed to create video converter"];
-
-    private static unsafe void LoadVlcClock()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "libvlc", "win-x64", "libvlc.dll");
-        if (NativeLibrary.TryLoad(path, out var lib) && NativeLibrary.TryGetExport(lib, "libvlc_clock", out var fn))
-            _vlcClock = (delegate* unmanaged[Cdecl]<long>)fn;
-        else
-            Log.Write("libvlc_clock not found, audio timing falls back to arrival time");
-    }
-
-    private static unsafe long VlcNow() => _vlcClock != null ? _vlcClock() : Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency;
-
     private void CommandLoop()
     {
         foreach (var a in _commands.GetConsumingEnumerable())
@@ -205,8 +202,8 @@ internal sealed class PlayerEngine : IDisposable
 
     // ================= commands (public, queued) =================
 
-    /// <summary>From libVLC's threads: queue for the command thread; while shutting down the queue is closed and the event is dropped
-    /// (an Add there threw inside libVLC's picture callback and ended the program at exit).</summary>
+    /// <summary>From other threads (deck events, timers): queue for the command thread; while shutting down the queue is closed and the
+    /// event is dropped (an Add there threw at exit).</summary>
     private void Post(Action a)
     {
         try { if (!_commands.IsAddingCompleted) _commands.Add(a); } catch (InvalidOperationException) { }
@@ -258,8 +255,36 @@ internal sealed class PlayerEngine : IDisposable
         bool paused = !playing && (a.Mode == DeckMode.Paused || inc?.Mode == DeckMode.Paused);
         if (pause ? playing : paused) TogglePauseNow();
     });
-    public void Next() => _commands.Add(() => { var id = Neighbour(CurrentId() ?? _selectedId, +1); if (id != null) PlayNow(id, false); });
-    public void Prev() => _commands.Add(() => { var id = Neighbour(CurrentId() ?? _selectedId, -1); if (id != null) PlayNow(id, false); });
+    public void Next() => _commands.Add(() => StepNow(+1));
+    public void Prev() => _commands.Add(() => StepNow(-1));
+
+    /// <summary>
+    /// Prev / Next buttons (Peter 2026-12-06). Playing: the neighbour of the cue on air plays at once (cut).
+    /// Paused: like stopped - the paused cue stops and its neighbour is cued (first picture on air), not played.
+    /// Stopped or holding the last picture: the neighbour of NEXT is cued (first picture on air), never played.
+    /// </summary>
+    private void StepNow(int step)
+    {
+        Deck a; Deck? inc; bool black;
+        lock (_switchSync) { a = _active; inc = _incoming; black = _showBlack; }
+        bool paused = (!black && a.Mode == DeckMode.Paused) || inc?.Mode == DeckMode.Paused;
+        bool playing = !paused && (inc != null || (!black && a.Mode == DeckMode.Playing));
+        if (playing || paused)
+        {
+            var id = Neighbour(CurrentId() ?? _selectedId, step);
+            if (id == null) return;
+            if (playing) PlayNow(id, false);
+            else StopToCue(id, step > 0 ? "next in pause" : "prev in pause");
+            return;
+        }
+        var cues = _store.Read(s => s.Cues.Select(c => c.Id).ToList());
+        if (cues.Count == 0) return;
+        string? from = _selectedId != null && cues.Contains(_selectedId) ? _selectedId : CurrentId();
+        var next = from == null ? cues[step > 0 ? 0 : cues.Count - 1] : Neighbour(from, step);
+        if (next == null) return;   // at the end of the list: stays
+        Select(next);
+        Log.Write($"{(step > 0 ? "next" : "prev")}: cued {FindCue(next)?.Name}");
+    }
     public void Seek(long ms) => _commands.Add(() => { var a = Active(); if (a.Mode is DeckMode.Playing or DeckMode.Paused) a.SeekTo(ms); });
     /// <summary>Jumps to 10 s before the end of the cue on air and plays on (also out of a pause). Clips of 10 s or less: nothing.</summary>
     public void LastTen() => _commands.Add(() =>
@@ -276,6 +301,7 @@ internal sealed class PlayerEngine : IDisposable
     public void Select(string id)
     {
         _selectedId = id;
+        _chosenWhilePlaying = id;   // only used while a cue plays (CheckAuto); stopped, PrerollChosen loads it anyway
         _cued = true;
         // the last picture is held (end action Hold): choosing another cue ends the hold and cues it (Peter)
         _commands.Add(() =>
@@ -325,6 +351,12 @@ internal sealed class PlayerEngine : IDisposable
 
     private void GoNow()
     {
+        // paused: Play continues from the pause (Peter 2026-12-06: it started the next clip)
+        Deck a; Deck? inc; bool black;
+        lock (_switchSync) { a = _active; inc = _incoming; black = _showBlack; }
+        if ((!black && a.Mode == DeckMode.Paused) || inc?.Mode == DeckMode.Paused) { TogglePauseNow(); Log.Write("go: continue from pause"); return; }
+        // while a cue plays (or is starting) Play does nothing (Peter 2026-12-06: it restarted the clip); same for Space and /api/go
+        if (inc != null || (!black && a.Mode == DeckMode.Playing)) { Log.Write("go ignored: playing"); return; }
         var cues = _store.Read(s => s.Cues.Select(c => c.Id).ToList());
         if (cues.Count == 0) return;
         var id = _selectedId != null && cues.Contains(_selectedId) ? _selectedId : cues[0];
@@ -365,7 +397,7 @@ internal sealed class PlayerEngine : IDisposable
 
         var target = Other(Active());
         if (!(target.CueId == id && target.Mode == DeckMode.Prerolled))
-            target.Load(_vlc, cue, _fmt, preroll: false);
+            target.Load(cue, _fmt, preroll: false);
         StartIncoming(target, fade);
         _message = "";
         Log.Write($"play {cue.Name} on {target.Name} ({(fade ? "fade" : "cut")}, end: {cue.EndAction})");
@@ -404,27 +436,34 @@ internal sealed class PlayerEngine : IDisposable
     private void OnPrerollPicture(Deck deck, int serial)
     {
         if (serial != deck.Serial || deck.Mode != DeckMode.Preroll) return;
-        deck.Mp.SetPause(true);
-        deck.SeekTo(0);   // a few pictures went by before the pause took effect: back to the very first one
-        deck.Mode = DeckMode.Prerolled;   // after the jump, so the output thread never sees "prerolled" with the pre-jump picture as current
+        deck.Mode = DeckMode.Prerolled;   // waits at picture 0 (its clock stands) until GO
         Log.Write($"prerolled {FindCue(deck.CueId)?.Name} on {deck.Name}");
     }
 
     /// <summary>
     /// What follows the end of a cue: Cut next / Fade next go to the next cue, Loop / Loop fade to the cue itself (Peter: a fade is
-    /// nicer than a jump for clips without a clean end). Loop is done here and not by libVLC (input-repeat was fixed at load time, so
-    /// a change while playing never reached it). Null = nothing follows (Hold, Black, or no next cue).
+    /// nicer than a jump for clips without a clean end). Loop is done here (prerolled on the other deck), so a change of the end action
+    /// while playing applies at once. Null = nothing follows (Hold, Black, or no next cue).
     /// </summary>
     private (string? target, bool fade, bool loop) Follow(Cue cue) => cue.EndAction switch
     {
-        EndAction.Next => (Neighbour(cue.Id, +1), false, false),
-        EndAction.Fade => (Neighbour(cue.Id, +1), true, false),
+        // Cut / Fade next play the cue marked NEXT (Peter 2026-12-06: a row clicked while playing must follow, not the list neighbour);
+        // NEXT is the neighbour unless someone chose another one. NEXT = the cue itself (last in the list) = nothing follows.
+        EndAction.Next => (NextAfter(cue), false, false),
+        EndAction.Fade => (NextAfter(cue), true, false),
         EndAction.Loop => (cue.Id, false, true),
         EndAction.LoopFade => (cue.Id, true, true),
         // jump: the chosen cue; gone (removed) or none chosen = nothing follows (Hold). Jumping to itself is a loop.
         EndAction.Jump or EndAction.JumpFade when JumpTarget(cue) is { } t => (t, cue.EndAction == EndAction.JumpFade, t == cue.Id),
         _ => (null, false, false),
     };
+
+    private string? NextAfter(Cue cue)
+    {
+        var sel = _selectedId;
+        if (sel != null && sel != cue.Id && _store.Read(s => s.Cues.Any(c => c.Id == sel))) return sel;
+        return Neighbour(cue.Id, +1);
+    }
 
     /// <summary>The jump target of a cue if it is still in the list, else null.</summary>
     private string? JumpTarget(Cue cue) => cue.JumpTo is { } t && _store.Read(s => s.Cues.Any(c => c.Id == t)) ? t : null;
@@ -444,13 +483,13 @@ internal sealed class PlayerEngine : IDisposable
         // still pictures: the display time can change while the picture is on air
         foreach (var d in _decks)
             if (d.StillMs >= 0 && FindCue(d.CueId) is { } sc) d.StillMs = Still.Normalize(sc.StillSeconds) * 1000;
-        // a cue that has a video track libVLC cannot decode (e.g. VMX1 from vMix) never delivers a picture: after 2 s it goes on air
+        // a cue that has a video track that cannot be decoded never delivers a picture: after 2 s it goes on air
         // with a black picture and its sound instead of waiting forever
         if (inc != null && !inc.HasPicture && !inc.AudioOnly && inc.Mode == DeckMode.Playing && Environment.TickCount64 - inc.LoadedAt > 2000)
         {
             inc.AudioOnly = true;
             var name = FindCue(inc.CueId)?.Name;
-            _message = $"No picture from {name}: {_lastDecodeError ?? "video could not be decoded"} - sound only";
+            _message = $"No picture from {name}: {inc.VideoError ?? "video could not be decoded"} - sound only";
             Log.Write(_message);
         }
         // the FFmpeg sound of the cue on air could not be read: say so once per load (it plays silent - before only in the log)
@@ -464,8 +503,6 @@ internal sealed class PlayerEngine : IDisposable
         if (inc != null || a.Mode != DeckMode.Playing) return;
         var cue = FindCue(a.CueId);
         if (cue == null) return;
-        // a still picture never ends by itself (libVLC shows it endlessly): its time is up = the end of the cue (all end actions)
-        if (a.StillMs > 0 && a.SmoothTimeMs >= a.StillMs) { OnEnd(a, a.Serial); return; }
         var o = Other(a);
         var (target, fade, loop) = Follow(cue);
         bool oLoading = o.Mode is DeckMode.Preroll or DeckMode.Prerolled;
@@ -485,13 +522,15 @@ internal sealed class PlayerEngine : IDisposable
         long rem = len - a.SmoothTimeMs;
         long fadeMs = fade ? Fade.Normalize(_store.Read(s => s.FadeMs)) : 0;
 
-        if (rem < fadeMs + PrerollLeadMs && o.Mode == DeckMode.Idle)
+        // a cue chosen by hand while playing is loaded on the second deck at once (Peter), the list neighbour only shortly before the end
+        bool chosen = !loop && _chosenWhilePlaying == target;
+        if ((chosen || rem < fadeMs + PrerollLeadMs) && o.Mode == DeckMode.Idle)
         {
             var next = FindCue(target);
             // audio-only files are not prerolled (the preroll waits for a picture); they start at the end instead
             if (next != null && File.Exists(next.Path) && next.HasVideo != false && next.Unsupported == null)
             {
-                o.Load(_vlc, next, _fmt, preroll: true);
+                o.Load(next, _fmt, preroll: true);
                 Log.Write($"preroll {next.Name} on {o.Name} ({rem} ms before the end of {cue.Name}, {cue.EndAction})");
             }
         }
@@ -503,6 +542,7 @@ internal sealed class PlayerEngine : IDisposable
         }
     }
 
+    private volatile string? _chosenWhilePlaying;   // NEXT chosen by hand while a cue is on air: preroll it now
     private string? _prerollFailedPath;
     private int _audioErrorShown = -1;
 
@@ -532,10 +572,10 @@ internal sealed class PlayerEngine : IDisposable
             if (cue != null && cue.HasVideo != false && _prerollFailedPath != cue.Path) { _prerollFailedPath = cue.Path; Log.Write("preview: file not found " + cue.Path); }
             return;
         }
-        o.Load(_vlc, cue, _fmt, preroll: true);
+        o.Load(cue, _fmt, preroll: true);
     }
 
-    /// <summary>Command thread: the deck follows the current audio choice of its cue (channels at once, a track via libVLC).</summary>
+    /// <summary>Command thread: the deck follows the current audio choice of its cue (channels, live).</summary>
     private void SyncAudio(Deck d)
     {
         var c = FindCue(d.CueId);
@@ -544,10 +584,8 @@ internal sealed class PlayerEngine : IDisposable
         if (d.AudioSel != sel)
         {
             d.AudioSel = sel;
-            d.WantTrack = AudioChoice.TrackIndex(sel);
             Log.Write($"audio {c.Name} on {d.Name}: {sel}");
         }
-        d.ApplyAudioTrack();
     }
 
     private void OnEnd(Deck deck, int serial)
@@ -599,7 +637,11 @@ internal sealed class PlayerEngine : IDisposable
         }
         else Log.Write("output thread did not stop within 5 s - its senders and buffers are not freed");
         _ndi = null; _omt = null; _sdi = null; _hdmi = null;
+        // a cue chosen before the outputs were (re)built stays chosen: at program start (first cue) and after a restart (--cue)
+        // its first picture must come on the new outputs (StopNow alone made them black - found 2026-12-05)
+        bool wasCued = _cued;
         StopNow();
+        _cued = wasCued && _selectedId != null;
 
         var settings = _store.Read(s => s.Settings);
         var fmt = OutputFormat.Find(settings.Format);
@@ -616,6 +658,7 @@ internal sealed class PlayerEngine : IDisposable
         _cuedFrame = Marshal.AllocHGlobal(size); FillBlack(_cuedFrame, size);
         _cuedKey = -1; _cuedCueId = null;
         foreach (var d in _decks) d.Allocate(fmt);
+        _clock.FrameMs = fmt.FrameSeconds * 1000;
         _fmt = fmt;
         _previewBusy = false;
 
@@ -695,6 +738,9 @@ internal sealed class PlayerEngine : IDisposable
     private void SendLoop(OutputFormat fmt, NdiSender? ndi, OmtSender? omt, SdiOutput? sdi, HdmiOutput? hdmi, CancellationToken ct)
     {
         timeBeginPeriod(1);
+        var net = new NetSend(fmt.Width * fmt.Height * 2);
+        if (omt != null) net.Add("OMT", (p, ts) => { FailTest("OMT"); omt.SendVideo(p, fmt, ts); }, (a, c, n, ts) => omt.SendAudio(a, c, n, SampleRate, ts), s => _omtStatus = s);
+        if (ndi != null) net.Add("NDI", (p, ts) => { FailTest("NDI"); ndi.SendVideo(p, fmt); }, (a, c, n, ts) => ndi.SendAudio(a, c, n, SampleRate), s => _ndiStatus = s);
         try
         {
             var sw = Stopwatch.StartNew();
@@ -702,6 +748,7 @@ internal sealed class PlayerEngine : IDisposable
             long frameUs = (long)(frame * 1_000_000);
             int bytes = fmt.Width * fmt.Height * 2;
             long tick = 0, tickBase = 0, lastPreviewKey = long.MinValue;
+            long clockBase = _clock.Tick;   // a restarted loop continues the decks' clock
             double fadeElapsed = 0, secondStart = 0;
             var planar = new float[MaxChannels * 4096];
             long lastErrorLog = -1;
@@ -739,6 +786,10 @@ internal sealed class PlayerEngine : IDisposable
                         continue;
                     }
                 }
+
+                // ---- the decks' clock: this output picture; then each deck starts / reports preroll and end ----
+                _clock.Set(clockBase + tick);
+                foreach (var d in _decks) d.Tick();
 
                 // ---- which deck(s) and how much of each ----
                 Deck a; Deck? inc; bool fade, black; float fadeSeconds;
@@ -792,7 +843,7 @@ internal sealed class PlayerEngine : IDisposable
                 {
                     // a new picture is taken only while waiting (cued); once GO started a cue, the cued picture just stays until it runs
                     var o = Other(a);
-                    // the deck's copy of the cue's very first picture (taken by the deck when libVLC showed it) - once per loaded cue
+                    // the deck's copy of the cue's very first picture (frame 0 from its reader) - once per loaded cue
                     long cueKey = (long)o.Serial * 2 + (o == _decks[1] ? 1 : 0);
                     var cueId = o.CueId;
                     if (inc == null && o.Mode is DeckMode.Preroll or DeckMode.Prerolled && o.HasFirstPicture
@@ -806,14 +857,14 @@ internal sealed class PlayerEngine : IDisposable
                 }
                 IntPtr previewPic = pic;
                 long ts = (long)(due * 10_000_000);
+                int n = 0;
+                const int outCh = 2;   // the outputs are always stereo (Peter 2026-11-26 / 2026-12-05: pairs, or one channel on both sides)
                 try
                 {
                     // each output on its own: one that fails is dropped, the others go on (before 0.1.0.42 any exception ended the
                     // whole loop - e.g. a DeckLink call failing when the SDI device is unplugged stopped NDI/OMT/HDMI too)
                     if (sdi != null && !Guard(() => sdi.SendVideo(pic), "SDI", s => _sdiStatus = s)) { sdi = null; tickBase = tick; sw.Restart(); secondStart = 0; Interlocked.Exchange(ref _sentThisSecond, 0); }
                     if (hdmi != null && !Guard(() => hdmi.Send(pic), "HDMI", s => _hdmiStatus = s)) hdmi = null;
-                    if (omt != null && !Guard(() => omt.SendVideo(pic, fmt, ts), "OMT", s => _omtStatus = s)) omt = null;
-                    if (ndi != null && !Guard(() => ndi.SendVideo(pic, fmt), "NDI", s => _ndiStatus = s)) ndi = null;
                     // a new picture also goes to the preview, unless it is still busy with the last one
                     if (key != lastPreviewKey && !_previewBusy)
                     {
@@ -822,6 +873,23 @@ internal sealed class PlayerEngine : IDisposable
                         _previewBusy = true;
                         _previewWake.Set();
                     }
+
+                    // ---- sound for exactly this picture's interval ----
+                    long s0 = (long)Math.Round(tick * frame * SampleRate);
+                    long s1 = (long)Math.Round((tick + 1) * frame * SampleRate);
+                    n = (int)Math.Min(s1 - s0, 4096);
+                    Array.Clear(planar, 0, outCh * n);
+                    float gain = _gain;
+                    if (!black) a.MixAudio(planar, n, outCh, alpha >= 0 ? gain * (1 - alpha) : gain);
+                    if (alpha >= 0 && inc != null) inc.MixAudio(planar, n, outCh, gain * alpha);
+
+                    // OMT / NDI: picture (copied once, shared) and sound handed to their own send threads (0.1.0.60)
+                    if (net.Count > 0)
+                    {
+                        long tp = Stopwatch.GetTimestamp();
+                        net.Post(pic, key, planar, outCh, n, ts);
+                        if (SlowTrace && Stopwatch.GetElapsedTime(tp).TotalMilliseconds > 5) Log.Write($"slow post: {Stopwatch.GetElapsedTime(tp).TotalMilliseconds:0.0} ms");
+                    }
                 }
                 finally
                 {
@@ -829,20 +897,8 @@ internal sealed class PlayerEngine : IDisposable
                     inc?.Release();
                 }
 
-                // ---- sound for exactly this picture's interval ----
-                long s0 = (long)Math.Round(tick * frame * SampleRate);
-                long s1 = (long)Math.Round((tick + 1) * frame * SampleRate);
-                int n = (int)Math.Min(s1 - s0, 4096);
-                const int outCh = 2;   // the outputs are always stereo (Peter 2026-11-26: "1-8" = one channel on both sides)
-                Array.Clear(planar, 0, outCh * n);
-                long now = VlcNow();
-                float gain = _gain;
-                if (!black) a.MixAudio(planar, n, outCh, now, frameUs, alpha >= 0 ? gain * (1 - alpha) : gain);
-                if (alpha >= 0 && inc != null) inc.MixAudio(planar, n, outCh, now, frameUs, gain * alpha);
                 if (sdi != null && !Guard(() => sdi.SendAudio(planar, outCh, n), "SDI", s => _sdiStatus = s)) { sdi = null; tickBase = tick; sw.Restart(); secondStart = 0; Interlocked.Exchange(ref _sentThisSecond, 0); }
                 if (_monitor is { } mon && !Guard(() => mon.Write(planar, outCh, n), "Monitor", s => _monitorStatus = s)) { if (_monitor == mon) _monitor = null; }
-                if (omt != null && !Guard(() => omt.SendAudio(planar, outCh, n, SampleRate, ts), "OMT", s => _omtStatus = s)) omt = null;
-                if (ndi != null && !Guard(() => ndi.SendAudio(planar, outCh, n, SampleRate), "NDI", s => _ndiStatus = s)) ndi = null;
 
                 tick++;
                 Interlocked.Increment(ref _sentThisSecond);
@@ -854,6 +910,9 @@ internal sealed class PlayerEngine : IDisposable
                     _decodedFps = act.TakeDecodedCount();
                     Other(act).TakeDecodedCount();
                     secondStart = t;
+                    var ns = net.TakeStats(out int netDropped);
+                    if (ns != null) Log.Write("network send behind: " + ns);
+                    CheckTooSlow(a, black, fmt, netDropped);
                 }
               }
               catch (Exception e)
@@ -871,11 +930,12 @@ internal sealed class PlayerEngine : IDisposable
             Log.Write("output loop failed: " + e);
             _message = "Output failed: " + e.Message;
         }
-        finally { timeEndPeriod(1); }
+        finally { net.Dispose(); timeEndPeriod(1); }
     }
 
     private static readonly string? FailOutTest = Environment.GetEnvironmentVariable("CUEPLAYER_TEST_FAILOUT");
     private static readonly long FailOutStart = Environment.TickCount64;
+    private static void FailTest(string name) { if (FailOutTest == name && Environment.TickCount64 - FailOutStart > 3000) throw new InvalidOperationException("test failure"); }
 
     /// <summary>
     /// Output thread: runs one output's call. An exception drops that output (status shows why, logged once) - the other outputs
@@ -886,7 +946,7 @@ internal sealed class PlayerEngine : IDisposable
         try
         {
             // test: CUEPLAYER_TEST_FAILOUT=NDI|OMT|SDI|HDMI|Monitor makes that output throw 3 s after the start
-            if (FailOutTest == name && Environment.TickCount64 - FailOutStart > 3000) throw new InvalidOperationException("test failure");
+            FailTest(name);
             send();
             return true;
         }
@@ -1018,7 +1078,7 @@ internal sealed class PlayerEngine : IDisposable
         };
         string? currentId = black ? null : a.CueId;
         long pos = 0, len = 0;
-        // smooth position (libVLC itself updates only every ~250 ms): the countdown of the last 10 s must tick evenly
+        // position on the output clock: the countdown of the last 10 s ticks evenly
         if (a.Mode is DeckMode.Playing or DeckMode.Paused && !black) { len = a.LengthMs; pos = Math.Min(a.SmoothTimeMs, len > 0 ? len : long.MaxValue); }
         var cur = cues.FirstOrDefault(c => c.Id == currentId);
         if (len == 0 && cur != null) len = cur.DurationMs;
@@ -1056,6 +1116,7 @@ internal sealed class PlayerEngine : IDisposable
             fps = _sentFps,
             decodedFps = _decodedFps,
             skipped = _skipped,
+            slow = _slow,
             format = _fmt.Id,
             audioChannels = 2,
             // sample peaks of the file on air, per channel in file order (0..1), since the last state message: the level meters
@@ -1130,46 +1191,20 @@ internal sealed class PlayerEngine : IDisposable
     public string AudioStats() => Active().FfmpegAudioStats;
 
     /// <summary>Reads the length of a file (for the cue list), without playing it.</summary>
-    public async Task<long> ProbeDurationAsync(string path)
-    {
-        using var m = new Media(_vlc, path, FromType.FromPath);
-        await m.Parse(MediaParseOptions.ParseLocal, 5000);
-        // the await resumes on libVLC's event thread (inside the "parsed" event); disposing the media there crashes libvlc.dll
-        // (access violation, reproduced with --duration). Leave that thread first.
-        await Task.Yield();
-        return Math.Max(0, m.Duration);
-    }
+    public async Task<long> ProbeDurationAsync(string path) => (await ProbeInfoAsync(path)).durationMs;
 
-    /// <summary>Length, channels of each audio track and whether there is video (for the cue list and the audio choices).</summary>
-    public async Task<(long durationMs, List<int> audioTracks, bool hasVideo, bool rates48)> ProbeInfoAsync(string path)
+    /// <summary>Length, channels of each audio track and whether there is video (for the cue list and the audio choices), read by FFmpeg.</summary>
+    public Task<(long durationMs, List<int> audioTracks, bool hasVideo, bool rates48)> ProbeInfoAsync(string path)
     {
-        // still pictures: picture yes, sound no, length = display time (set by the caller); libVLC cannot even read TIFF
-        if (Still.Is(path)) return (0, [], true, true);
-        using var m = new Media(_vlc, path, FromType.FromPath);
-        var status = await m.Parse(MediaParseOptions.ParseLocal, 10000);
-        await Task.Yield();   // see ProbeDurationAsync
-        // timeout / failure: no tracks are known - must NOT be taken as "no video, no audio" (the cue then counted as audio-only for
-        // ever: no preroll, no thumbnail, cut via black; review 2026-11-27). The caller leaves the cue unprobed and tries again.
-        if (status != MediaParsedStatus.Done) throw new IOException($"libVLC could not read the file ({status})");
-        var tracks = m.Tracks;
-        var audioTracks = tracks.Where(t => t.TrackType == TrackType.Audio).ToList();
-        var audio = audioTracks.Select(t => (int)Math.Max(1, t.Data.Audio.Channels)).ToList();
-        bool video = tracks.Any(t => t.TrackType == TrackType.Video);
-        bool rates48 = audioTracks.All(t => t.Data.Audio.Rate == 48000);
-        return (Math.Max(0, m.Duration), audio, video, rates48);
+        // still pictures: picture yes, sound no, length = display time (set by the caller)
+        if (Still.Is(path)) return Task.FromResult((0L, new List<int>(), true, true));
+        // failure: no tracks are known - must NOT be taken as "no video, no audio" (the cue then counted as audio-only for ever: no
+        // preroll, no thumbnail, cut via black; review 2026-11-27). The caller leaves the cue unprobed and tries again.
+        return Task.Run(() => MediaInfo.Read(path) is { } i ? (i.DurationMs, i.AudioChannels, i.HasVideo, true) : throw new IOException("FFmpeg could not read the file"));
     }
 
     /// <summary>Track list of a file (test helper for --duration).</summary>
-    public async Task<string> ProbeTracksAsync(string path)
-    {
-        using var m = new Media(_vlc, path, FromType.FromPath);
-        await m.Parse(MediaParseOptions.ParseLocal, 5000);
-        await Task.Yield();
-        return string.Join(", ", m.Tracks.Select(t => t.TrackType == TrackType.Audio
-            ? $"audio {t.Codec:X} {t.Data.Audio.Rate} Hz {t.Data.Audio.Channels} ch"
-            : t.TrackType == TrackType.Video ? $"video {t.Data.Video.Width}x{t.Data.Video.Height} {t.Data.Video.FrameRateNum}/{t.Data.Video.FrameRateDen}" : t.TrackType.ToString()));
-    }
-
+    public Task<string> ProbeTracksAsync(string path) => Task.Run(() => MediaInfo.Read(path)?.Tracks ?? "not readable");
     public void Dispose()
     {
         _disposed = true;
@@ -1185,9 +1220,7 @@ internal sealed class PlayerEngine : IDisposable
         _commands.CompleteAdding();
         _commandThread.Join(2000);
         foreach (var d in _decks) d.Dispose();
-        _checker.Dispose();
         _ndi?.Dispose();
         _omt?.Dispose();
-        _vlc.Dispose();
     }
 }

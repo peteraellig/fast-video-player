@@ -37,6 +37,7 @@ internal sealed class MainForm : Form
     {
         _engine = engine;
         _store = store;
+        _startPrint = PlaylistPrint();
         _remote = new RemoteHttp(engine, store);
         Text = AppTitle;
         BackColor = Color.FromArgb(11, 37, 71);
@@ -104,7 +105,10 @@ internal sealed class MainForm : Form
             e.Cancel = true;
             return;
         }
-        if (!AskSaveChanges()) { e.Cancel = true; return; }
+        // restart for new settings: no question - the list, also unsaved changes, is in show.json and comes back
+        // unsaved changes from an earlier session that were not touched in this one: no question (Peter 2026-12-06) - the list stays
+        // in show.json anyway and the header keeps saying "unsaved changes"
+        if (!_restarting && PlaylistPrint() != _startPrint && !AskSaveChanges()) { e.Cancel = true; return; }
         _timer.Stop();
         _engine.PreviewReady -= OnPreview;
         _sharedPtr = IntPtr.Zero;
@@ -132,6 +136,22 @@ internal sealed class MainForm : Form
             Post(_engine.Snapshot(withList));
         }
         if (_ready) AskUnsupported();
+        ShowSlowOnce();
+    }
+
+    private bool _slowShown;
+
+    /// <summary>
+    /// The too-slow warning as a box, once each time it comes up (Peter 2026-12-05: in the list line the text was cut off).
+    /// The outputs keep running while the box is open; it is opened outside the timer tick.
+    /// </summary>
+    private void ShowSlowOnce()
+    {
+        var slow = _engine.SlowWarning;
+        if (slow.Length == 0) { _slowShown = false; return; }
+        if (_slowShown) return;
+        _slowShown = true;
+        BeginInvoke(() => MessageBox.Show(this, slow.TrimStart('⚠', ' '), AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning));
     }
 
     // ================= preview =================
@@ -249,7 +269,16 @@ internal sealed class MainForm : Form
                         (s.Cues[i], s.Cues[j]) = (s.Cues[j], s.Cues[i]);
                     });
                     break;
-                case "settings": ApplySettings(m); break;
+                case "settings":
+                    // asked outside the WebView2 event handler: a message box (nested message loop) inside it is not allowed there
+                    var form = m.Clone();
+                    BeginInvoke(() => ApplySettings(form));
+                    break;
+                case "gain":
+                    double db = Math.Clamp(m.GetProperty("db").GetDouble(), -60, 12);
+                    _store.Change(s => s.Settings.GainDb = db);
+                    _engine.SetGain(db);
+                    break;
                 case "openNdi":
                     // fixed address only (NDI trademark notice on the page); opens in the default browser
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://ndi.video") { UseShellExecute = true });
@@ -310,6 +339,9 @@ internal sealed class MainForm : Form
         _fwBusy = false;
         CheckFirewall(result, false);
     }
+
+    private readonly string _startPrint;
+    private string PlaylistPrint() => _store.Read(s => Playlist.Fingerprint(s.Cues, s.FadeMs));
 
     /// <summary>A change to the cue list itself: the playlist now differs from its file.</summary>
     private void ChangeCues(Action<Show> change) => _store.Change(s => { change(s); s.Modified = true; });
@@ -383,55 +415,109 @@ internal sealed class MainForm : Form
 
     // ================= settings / media =================
 
+    /// <summary>
+    /// A setting of the outputs was changed in the page (applies at once, there is no Apply button). Changes the running outputs
+    /// would need are asked for first and only saved on Yes; the player then restarts with the same list and cue.
+    /// </summary>
     private void ApplySettings(JsonElement m)
     {
-        var old = _store.Read(s => s.Settings.Clone());
-        var n = new ShowSettings
+        try
         {
-            // set on their own ("remote" message), no Apply needed
-            RemoteMode = old.RemoteMode,
-            RemotePort = old.RemotePort,
-            RemoteAllow = old.RemoteAllow,
-            Format = OutputFormat.Find(m.GetProperty("format").GetString()).Id,
-            SourceName = (m.GetProperty("sourceName").GetString() ?? "").Trim() is { Length: > 0 } nm ? nm : ShowSettings.DefaultSourceName,
-            Ndi = m.GetProperty("ndi").GetBoolean(),
-            Omt = m.GetProperty("omt").GetBoolean(),
-            Sdi = m.TryGetProperty("sdi", out var sd) && sd.GetBoolean(),
-            SdiPort = m.TryGetProperty("sdiPort", out var sp) ? sp.GetString() ?? "" : old.SdiPort,
-            MonitorDevice = old.MonitorDevice,   // set on its own ("monitor" message), no Apply needed
-            Hdmi = m.TryGetProperty("hdmi", out var hd) && hd.GetBoolean(),
-            HdmiScreen = m.TryGetProperty("hdmiScreen", out var hs) ? hs.GetString() ?? "" : old.HdmiScreen,
-            GainDb = Math.Clamp(m.GetProperty("gainDb").GetDouble(), -60, 12),
-        };
-        _store.Change(s => s.Settings = n);
-        _engine.SetGain(n.GainDb);
-        bool restart = n.Format != old.Format || n.SourceName != old.SourceName || n.Ndi != old.Ndi || n.Omt != old.Omt || n.Sdi != old.Sdi || n.SdiPort != old.SdiPort || n.Hdmi != old.Hdmi || n.HdmiScreen != old.HdmiScreen;
-        if (restart)
-        {
-            // Peter 2026-11-28: switching SDI/HDMI off while a clip played closed the player without a word (on another PC, no log).
-            // No live rebuild of the outputs any more: the player restarts and opens them fresh with the new settings.
-            var text = "The new output settings need a restart of the player."
-                + (IsPlaying() ? "\nThe cue that is playing stops." : "")
-                + "\n\nRestart now?\n(No = keep the old output settings)";
-            if (MessageBox.Show(this, text, AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+            var old = _store.Read(s => s.Settings.Clone());
+            var n = old.Clone();
+            n.Format = OutputFormat.Find(m.GetProperty("format").GetString()).Id;
+            n.SourceName = (m.GetProperty("sourceName").GetString() ?? "").Trim() is { Length: > 0 } nm ? nm : ShowSettings.DefaultSourceName;
+            n.Ndi = m.GetProperty("ndi").GetBoolean();
+            n.Omt = m.GetProperty("omt").GetBoolean();
+            // one of the two only (the page unticks the other; here for safety): the newly ticked one wins
+            if (n.Ndi && n.Omt) { if (old.Ndi) n.Ndi = false; else n.Omt = false; }
+            n.Sdi = m.GetProperty("sdi").GetBoolean();
+            n.SdiPort = m.GetProperty("sdiPort").GetString() ?? "";
+            n.Hdmi = m.GetProperty("hdmi").GetBoolean();
+            n.HdmiScreen = m.GetProperty("hdmiScreen").GetString() ?? "";
+
+            // a format the SDI card does not have: SDI is switched off (Peter), said in the question box
+            string? sdiNote = null;
+            if (n.Sdi && (n.Format != old.Format || !old.Sdi || n.SdiPort != old.SdiPort) && SdiOutput.Supports(n.SdiPort, OutputFormat.Find(n.Format)) == false)
             {
-                _store.Change(s => { s.Settings = old; s.Settings.GainDb = n.GainDb; });
+                n.Sdi = false;
+                sdiNote = $"The SDI card ({(n.SdiPort == "" ? "first port" : n.SdiPort)}) does not support {n.Format}: SDI is switched off.";
+                // only SDI was ticked: nothing else changes, so no restart
+                if (!old.Sdi && n.Format == old.Format && n.SourceName == old.SourceName && n.Ndi == old.Ndi && n.Omt == old.Omt && n.Hdmi == old.Hdmi)
+                {
+                    MessageBox.Show(this, sdiNote, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+
+            var changes = new List<string>();
+            static string OnOff(bool b) => b ? "on" : "off";
+            if (n.Format != old.Format) changes.Add($"Format: {old.Format} → {n.Format}");
+            if (n.SourceName != old.SourceName) changes.Add($"Name: {old.SourceName} → {n.SourceName}");
+            if (n.Ndi != old.Ndi) changes.Add($"NDI: {OnOff(n.Ndi)}");
+            if (n.Omt != old.Omt) changes.Add($"OMT: {OnOff(n.Omt)}");
+            if (n.Sdi != old.Sdi) changes.Add($"SDI: {OnOff(n.Sdi)}");
+            else if (n.Sdi && n.SdiPort != old.SdiPort) changes.Add($"SDI port: {n.SdiPort}");
+            if (n.Hdmi != old.Hdmi) changes.Add($"HDMI: {OnOff(n.Hdmi)}");
+            else if (n.Hdmi && n.HdmiScreen != old.HdmiScreen) changes.Add($"HDMI screen: {n.HdmiScreen.Replace(@"\\.\", "")}");
+
+            // the port / screen of an output that is off: saved, nothing to restart
+            if (changes.Count == 0) { _store.Change(s => s.Settings = n); return; }
+
+            var (state, resumeId, resumeName) = ResumeCue();
+            var text = string.Join("\n", changes)
+                + (sdiNote != null ? "\n\n" + sdiNote : "")
+                + "\n\nThe player has to restart for this."
+                + (state is "playing" or "paused" ? "\nTHE CUE THAT IS PLAYING STOPS." : "")
+                + "\nThe cue list is kept" + (resumeName != null ? $", \"{resumeName}\" is cued again (press Play)." : ".")
+                + "\n\nRestart now?\n(No = keep the old settings)";
+            // default button No: an accidental Enter must not stop a show
+            if (MessageBox.Show(this, text, AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+
+            // asked again: the show may have moved on while the box was open
+            resumeId = ResumeCue().id;
+            n.GainDb = _store.Read(s => s.Settings.GainDb);
+            _store.Change(s => s.Settings = n);
+            if (!_store.Flush())
+            {
+                _store.Change(s => s.Settings = old);
+                MessageBox.Show(this, "The cue list and settings could not be saved, so the player does not restart. Nothing was changed.", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            Restart();
+            Restart(resumeId);
         }
+        catch (Exception ex)
+        {
+            Log.Write("settings failed: " + ex);
+            MessageBox.Show(this, ex.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            // the page shows the saved settings again (after No: the old ones)
+            if (!_restarting) Post(new { type = "settingsDone" });
+        }
+    }
+
+    /// <summary>The cue to come back to after a restart: the one on air, else the chosen one.</summary>
+    private (string state, string? id, string? name) ResumeCue()
+    {
+        var cues = _store.Read(s => s.Cues.ToList());
+        var p = _engine.ReadPlayState(cues);
+        var id = p.State is "playing" or "paused" ? p.CurrentId : p.SelectedId;
+        var cue = cues.FirstOrDefault(c => c.Id == id);
+        return (p.State, cue?.Id, cue?.Name);
     }
 
     private bool _restarting;
 
     /// <summary>Starts a new player that waits until this one has ended (one instance only), then closes this window.</summary>
-    private void Restart()
+    private void Restart(string? resumeId)
     {
-        _store.Flush();
         Log.Write("restart for new output settings");
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, $"--after {Environment.ProcessId}")
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, $"--after {Environment.ProcessId}" + (resumeId != null ? $" --cue {resumeId}" : ""))
             {
                 UseShellExecute = false,
                 WorkingDirectory = AppContext.BaseDirectory,
@@ -476,7 +562,7 @@ internal sealed class MainForm : Form
         ProbeCues(cues);
     }
 
-    // at most 3 files are read at once: 100 files dropped from the NAS all at once made libVLC's reads time out (review 2026-11-27)
+    // at most 3 files are read at once: 100 files dropped from the NAS all at once made the reads time out (review 2026-11-27)
     private static readonly SemaphoreSlim ProbeSlots = new(3, 3);
 
     /// <summary>Reads length, audio tracks and video of the given cues in the background (for the list and the audio choices).</summary>
@@ -506,32 +592,33 @@ internal sealed class MainForm : Form
                     {
                         var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id);
                         if (x == null) return;
-                        x.DurationMs = x.IsStill ? x.StillSeconds * 1000L : ms;   // libVLC reports 10 s (its default) for pictures
+                        x.DurationMs = x.IsStill ? x.StillSeconds * 1000L : ms;
                         x.Missing = false;   // read just now: the file is there (again)
                         x.AudioTracks = tracks;
                         x.HasVideo = video;
                         x.AudioRates48 = rates48;
                         x.Audio = AudioChoice.Normalize(x.Audio, x);
                     });
-                    // VMX (vMix recordings): libVLC cannot decode it, libvmx does - no test decode needed
+                    // VMX (vMix recordings): decoded by libvmx; thumbnail from its first picture
                     bool vmx = video && VmxVideo.IsVmx(cue.Path);
+                    if (video && !vmx) FfmpegVideo.Prepare(cue.Path);   // header read now, not at GO
                     _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) x.Vmx = vmx; });
                     string thumb = Thumbs.NameFor(cue.Path);
                     if (vmx)
                     {
                         Log.Write($"VMX picture (libvmx): {cue.Path}");
                         bool t = VmxVideo.Thumb(cue.Path, thumb);
-                        _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = null; x.DecodeChecked = true; x.Thumb = t ? thumb : null; } });
+                        _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = null; x.DecodeChecked = true; x.Thumb = t ? thumb : null; x.ProbeVersion = Cue.CurrentProbe; } });
                     }
-                    // can libVLC decode the picture? - a short test decode on the small check player; its first picture is the thumbnail
+                    // can the picture be decoded? - a short test decode with the reader that plays it; its first picture is the thumbnail
                     else if (video)
                     {
                         var reason = await _engine.CheckDecodableAsync(cue.Path, thumb);
                         if (reason != null) Log.Write($"not supported: {cue.Path}: {reason}");
                         bool t = reason == null && Thumbs.Exists(thumb);
-                        _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = reason; x.DecodeChecked = true; x.Thumb = t ? thumb : null; } });
+                        _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = reason; x.DecodeChecked = true; x.Thumb = t ? thumb : null; x.ProbeVersion = Cue.CurrentProbe; } });
                     }
-                    else _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = null; x.DecodeChecked = true; } });
+                    else _store.Change(s => { var x = s.Cues.FirstOrDefault(q => q.Id == cue.Id); if (x != null) { x.Unsupported = null; x.DecodeChecked = true; x.ProbeVersion = Cue.CurrentProbe; } });
                 }
                 catch (Exception ex) { Log.Write("probe failed: " + cue.Path + ": " + ex.Message); }
                 finally { ProbeSlots.Release(); }
@@ -544,11 +631,14 @@ internal sealed class MainForm : Form
     {
         // also cues without a thumbnail yet (or whose thumbnail file is gone / belongs to an older version of the file)
         // also cues marked missing whose file is back (NAS reconnected, drive plugged in): probing clears the tag
-        ProbeCues(_store.Read(s => s.Cues.Where(c => c.AudioTracks == null || c.HasVideo == null || !c.DecodeChecked || c.AudioRates48 == null
+        ProbeCues(_store.Read(s => s.Cues.Where(c => c.AudioTracks == null || c.HasVideo == null || !c.DecodeChecked || c.AudioRates48 == null || c.ProbeVersion < Cue.CurrentProbe
             || (c.Missing && File.Exists(c.Path))
             || (c.HasVideo == true && c.Vmx == null)
             || (c.HasVideo == true && c.Unsupported == null && File.Exists(c.Path) && (!Thumbs.Exists(c.Thumb) || c.Thumb != Thumbs.NameFor(c.Path)))).ToList()));
         Thumbs.Clean(_store.Read(s => s.Cues.Select(c => c.Thumb).ToList()));
+        // picture headers of the list read ahead in the background (a cold drive must not hold up the first GO)
+        var videos = _store.Read(s => s.Cues.Where(c => c.HasVideo == true && c.Vmx != true && !c.IsStill).Select(c => c.Path).ToList());
+        _ = Task.Run(() => { foreach (var p in videos) FfmpegVideo.Prepare(p); });
     }
 
     // ================= files that cannot be played =================
@@ -557,7 +647,7 @@ internal sealed class MainForm : Form
     private bool _asking;
 
     /// <summary>
-    /// A file whose picture libVLC cannot decode (found by the check when it was added): ask once whether to remove it (Peter).
+    /// A file whose picture cannot be decoded (found by the check when it was added): ask once whether to remove it (Peter).
     /// Kept, it plays its sound only with a black picture.
     /// </summary>
     private void AskUnsupported()
