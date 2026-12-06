@@ -50,7 +50,10 @@ The codec list includes formats FFmpeg normally handles. The combinations below 
 - covered 2160p 50/60, 1080p50/60, 1080i50, 720p50/60 over NDI, OMT.
 - covered 1080p50, 1080i50/60, 720p50 over SDI. The SDI test used an Blackmagic SDI card.
 
-**Not yet supported or tested** 59.94 output, 2160p over SDI, and files with more than two audio channels at sample rates other than 48 kHz. In those files, channel order may be incorrect.
+**Not yet tested or supported** 
+- 59.94 output, 2160p over SDI
+- files with more than two audio channels at sample rates other than 48 kHz. In those files, channel order may be incorrect.
+- ProRes 4444 mit Alpha or 10-Bit-DNxHR
 
 ## Requirements and installation
 
