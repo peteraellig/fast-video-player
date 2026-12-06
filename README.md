@@ -1,4 +1,4 @@
-# fast video player 0.1.0.72
+# fast video player 0.1.0.72 (up to UHD)
 
 A Windows playout tool for single clips or a cue list. It sends video and audio over **NDI**, **OMT**, **HDMI** and **SDI** (Blackmagic DeckLink / UltraStudio), with local audio monitoring.
 
