@@ -16,7 +16,7 @@ internal sealed class MainForm : Form
     private static readonly string[] MediaExtensions =
         [".mp4", ".mov", ".m4v", ".mkv", ".mxf", ".avi", ".wmv", ".webm", ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".flv", ".mp3", ".wav", ".aac", ".m4a", ".flac",
          .. Still.Extensions];
-    public const string AppTitle = "fast video player";
+    public const string AppTitle = "FastVideo Media Player";
     private const string PlaylistFilter = "CuePlayer playlist (*.cuelist)|*.cuelist|All files|*.*";
     private const int PreviewBytes = PlayerEngine.PreviewWidth * PlayerEngine.PreviewHeight * 4;
 

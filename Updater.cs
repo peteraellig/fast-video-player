@@ -217,7 +217,7 @@ internal sealed class Updater : IDisposable
     {
         DeleteFolder();
         Directory.CreateDirectory(Folder);
-        var path = Path.Combine(Folder, $"FastVideoPlayer-Setup-{r.Version}.exe");
+        var path = Path.Combine(Folder, $"FastVideoMediaPlayer-Setup-{r.Version}.exe");
         // a download that stands still for 30 s is given up
         using var still = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try

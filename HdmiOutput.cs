@@ -119,7 +119,7 @@ internal sealed unsafe class HdmiOutput : IDisposable
             BackColor = System.Drawing.Color.Black,
             ShowInTaskbar = false,
             TopMost = true,
-            Text = "fast video player - HDMI",
+            Text = "FastVideo Media Player - HDMI",
         };
         _form.MouseEnter += (_, _) => Cursor.Hide();
         _form.MouseLeave += (_, _) => Cursor.Show();

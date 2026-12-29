@@ -1,7 +1,7 @@
-fast video player - third-party components
+FastVideo Media Player - third-party components
 ==========================================
 
-fast video player (CuePlayer) by Peter Aellig uses the following components.
+FastVideo Media Player (CuePlayer) by Peter Aellig uses the following components.
 
 2. Open Media Transport (OMT) - libomt.dll, libvmx.dll
    Sending the picture and sound as OMT; libvmx also decodes the pictures of VMX files (vMix recordings).

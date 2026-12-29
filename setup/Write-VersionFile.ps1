@@ -5,8 +5,8 @@
 param([string]$Site = 'Z:\HTML\Fastvideo')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = (Get-Item (Join-Path $PSScriptRoot 'app\fastvideo-player.exe')).VersionInfo.FileVersion
-$setup = Join-Path $root "publish\FastVideoPlayer-Setup-$version.exe"
+$version = (Get-Item (Join-Path $PSScriptRoot 'app\fastvideo-media-player.exe')).VersionInfo.FileVersion
+$setup = Join-Path $root "publish\FastVideoMediaPlayer-Setup-$version.exe"
 $base = 'https://github.com/peteraellig/fast-video-player/releases'
 $entry = [ordered]@{
     version = $version

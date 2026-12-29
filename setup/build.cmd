@@ -1,11 +1,11 @@
 @echo off
-rem Builds the installer for fast video player (CuePlayer).
+rem Builds the installer for FastVideo Media Player (CuePlayer).
 rem
 rem   1. publishes the program self-contained, so the target PC needs no .NET
 rem      (the first run downloads the runtime packs from nuget.org: needs internet)
 rem   2. compiles the Inno Setup script
 rem
-rem The finished installer lands in publish\ (FastVideoPlayer-Setup-<version>.exe).
+rem The finished installer lands in publish\ (FastVideoMediaPlayer-Setup-<version>.exe).
 rem The version is set in CuePlayer.csproj (Version, AssemblyVersion, FileVersion) - the installer reads it from the built program.
 
 setlocal
@@ -30,7 +30,7 @@ if not exist "%ISCC%" (
 )
 
 if not exist "publish" mkdir "publish"
-"%ISCC%" "setup\FastVideoPlayer.iss"
+"%ISCC%" "setup\FastVideoMediaPlayer.iss"
 if errorlevel 1 goto :failed
 
 rem the entry for the update note: publish\ and the website folder. Upload it only after the setup is on GitHub.

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>fast video player</title>
+<title>FastVideo Media Player</title>
 <style>
   :root {
     --bg: #0b2547;          /* deep blue background */
@@ -46,6 +46,7 @@
   .updBtns { display: flex; gap: 10px; align-items: center; margin-top: 8px; } .updBtns a { margin-right: auto; color: var(--line); }
   .updBtns button { min-width: 90px; } #updInstall { min-width: 210px; font-weight: 700; } .updBtns button:disabled { opacity: .5; cursor: default; }
   header .wordmark { height: 34px; width: auto; display: block; }
+  @media (max-width: 1500px) { header .wordmark { height: 23px; } }   /* as wide as the old logo: room for the update note */
   header .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
   header .logo img { height: 46px; width: 46px; }
   header .chip { color: var(--dim); white-space: nowrap; }
@@ -207,7 +208,7 @@
       <span class="chip">Audio <b id="hAudio">-</b></span>
       <button class="updNote" id="updNote" tabindex="-1" title="Shows the new version and installs it"></button>
     </div>
-    <img class="wordmark" src="logo_text.png" alt="fast video player" title="fast video player">
+    <img class="wordmark" src="logo_text.png" alt="FastVideo Media Player" title="FastVideo Media Player">
     <div class="hright">
       <button id="btnHelp" title="How the player works, keys, remote control (HTTP API)">? Help</button>
       <span class="chip" id="hFps">- fps</span>
@@ -311,7 +312,7 @@
 </div>
 
 <div class="help" id="help" role="dialog" aria-label="Help">
-  <div class="hbar" id="helpBar"><span class="t">fast video player - help</span><span class="k">player keys are off while this is open · Esc closes</span><button id="helpClose" title="Close (Esc)">✕</button></div>
+  <div class="hbar" id="helpBar"><span class="t">FastVideo Media Player - help</span><span class="k">player keys are off while this is open · Esc closes</span><button id="helpClose" title="Close (Esc)">✕</button></div>
   <div class="hbody">
     <h4>The cue list</h4>
     <ul>

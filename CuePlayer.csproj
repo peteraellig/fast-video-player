@@ -12,17 +12,18 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <!-- the program is called fastvideo-player.exe since 0.1.0.74 (Peter 2026-12-29); namespace and data folder stay CuePlayer -->
-    <AssemblyName>fastvideo-player</AssemblyName>
+    <!-- FastVideo Media Player, fastvideo-media-player.exe since 0.1.0.75 (before: fast video player, fastvideo-player.exe, CuePlayer.exe);
+         namespace and data folder stay CuePlayer -->
+    <AssemblyName>fastvideo-media-player</AssemblyName>
     <RootNamespace>CuePlayer</RootNamespace>
-    <Version>0.1.0.74</Version>
-    <AssemblyVersion>0.1.0.74</AssemblyVersion>
-    <FileVersion>0.1.0.74</FileVersion>
+    <Version>0.1.0.75</Version>
+    <AssemblyVersion>0.1.0.75</AssemblyVersion>
+    <FileVersion>0.1.0.75</FileVersion>
     <Authors>Peter Aellig</Authors>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>logo\fast_video_player.ico</ApplicationIcon>
-    <Product>fast video player</Product>
-    <AssemblyTitle>fast video player</AssemblyTitle>
+    <Product>FastVideo Media Player</Product>
+    <AssemblyTitle>FastVideo Media Player</AssemblyTitle>
     <!-- -p:UpdateTest=true: a test copy that looks for updates on 127.0.0.1 and has its own data folder (see Updater.cs) -->
     <DefineConstants Condition="'$(UpdateTest)' == 'true'">$(DefineConstants);UPDATE_TEST</DefineConstants>
     <NoWarn>$(NoWarn);MSB3277;WFO1000;CA1416</NoWarn>

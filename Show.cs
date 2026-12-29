@@ -360,7 +360,7 @@ internal static class Playlist
 internal sealed class ShowSettings
 {
     public string Format { get; set; } = "1080p50";
-    public const string DefaultSourceName = "fast video player";
+    public const string DefaultSourceName = "FastVideo Media Player";   // a saved name stays as it is: receivers look for it
     public string SourceName { get; set; } = DefaultSourceName;
     // NDI or OMT, never both (Peter 2026-12-06); OMT is built in, so it is the default
     public bool Ndi { get; set; }

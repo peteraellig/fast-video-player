@@ -49,7 +49,7 @@ internal static class Program
             if (args[0] == "--vmx") return VmxProbe.Run(args);
             if (args[0] == "--firewall")
             {
-                // reads the firewall rules of this exe for a port (changes nothing): fastvideo-player.exe --firewall [port]
+                // reads the firewall rules of this exe for a port (changes nothing): fastvideo-media-player.exe --firewall [port]
                 int fwPort = args.Length > 1 && int.TryParse(args[1], out var fp) ? fp : RemoteHttp.DefaultPort;
                 var st = Firewall.Check(fwPort, args.Length > 2 ? args[2] : null);   // optional other exe: test the reading only
                 Console.WriteLine($"firewall port {fwPort}: any={st.Any} allowed={st.Allowed}: {st.Text}");
@@ -79,7 +79,8 @@ internal static class Program
         using var single = new Mutex(true, @"Local\CuePlayer.SingleInstance", out bool first);
         if (!first)
         {
-            var other = System.Diagnostics.Process.GetProcessesByName("fastvideo-player").Concat(System.Diagnostics.Process.GetProcessesByName("CuePlayer"))   // name before 0.1.0.73
+            var other = System.Diagnostics.Process.GetProcessesByName("fastvideo-media-player")
+                .Concat(System.Diagnostics.Process.GetProcessesByName("fastvideo-player")).Concat(System.Diagnostics.Process.GetProcessesByName("CuePlayer"))   // names before 0.1.0.75
                 .FirstOrDefault(p => p.Id != Environment.ProcessId && p.MainWindowHandle != IntPtr.Zero);
             if (other != null)
             {
@@ -89,7 +90,7 @@ internal static class Program
             return 0;
         }
 
-        Log.Write($"fast video player {typeof(Program).Assembly.GetName().Version} start");
+        Log.Write($"FastVideo Media Player {typeof(Program).Assembly.GetName().Version} start");
         CrashLog.ReportEarlierCrashes();
         Log.Step("process up to here");
         ApplicationConfiguration.Initialize();

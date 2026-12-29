@@ -12,7 +12,7 @@ namespace CuePlayer;
 /// </summary>
 internal static class Firewall
 {
-    public const string RuleName = "fast video player (remote HTTP)";
+    public const string RuleName = "FastVideo Media Player (remote HTTP)";
 
     public sealed record State(bool Any, bool Allowed, string Text);
 
