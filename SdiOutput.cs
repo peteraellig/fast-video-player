@@ -5,7 +5,7 @@ using DeckLinkAPI;
 namespace CuePlayer;
 
 /// <summary>
-/// One Blackmagic DeckLink / UltraStudio output port (scheduled playback, 8-bit YUV = UYVY, 48 kHz stereo embedded).
+/// One Blackmagic DeckLink / UltraStudio output port (scheduled playback, 8-bit YUV = UYVY, 48 kHz sound embedded, 2, 8 or 16 channels).
 /// The output thread hands over one picture plus its sound per frame. While SDI is on, the card's clock paces the output thread:
 /// <see cref="WaitFree"/> blocks until the card has shown a frame and its buffer is free again (pattern of ID4's DeckLinkChannel).
 /// Picture and sound are counted on the same clock, so they cannot drift apart.
@@ -14,12 +14,12 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
 {
     private const int PoolSize = 6;
     private const int Preroll = 3;   // frames queued ahead: about 3 frames of delay on the SDI output
-    private const uint AudioChannels = 2;
+    private readonly int _channels;   // 2, 8 or 16, never more than the card has
 
     private readonly IDeckLinkOutput _output;
     private readonly IDeckLinkMutableVideoFrame[] _pool = new IDeckLinkMutableVideoFrame[PoolSize];
     private readonly SemaphoreSlim _free = new(PoolSize - Preroll, PoolSize);
-    private readonly short[] _audio = new short[AudioChannels * 8192];
+    private readonly short[] _audio;
     private readonly long _duration, _scale;
     private readonly int _bytes;
     private long _scheduled;
@@ -124,7 +124,7 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
         return found;
     }
 
-    public SdiOutput(string port, OutputFormat fmt)
+    public SdiOutput(string port, OutputFormat fmt, int channels)
     {
         var output = Find(port, out var name) ?? throw new InvalidOperationException("no SDI device found");
         _output = output;
@@ -136,6 +136,17 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
             Marshal.FinalReleaseComObject(_output);
             throw new InvalidOperationException($"{fmt.Id} not supported by {name}");
         }
+
+        _channels = channels;
+        if (channels > 2)
+        {
+            long max = 2;
+            try { ((IDeckLinkProfileAttributes)_output).GetInt(_BMDDeckLinkAttributeID.BMDDeckLinkMaximumAudioChannels, out max); }
+            catch (Exception e) { Log.Write($"SDI {name}: the number of sound channels cannot be read, 2 are used: {e.Message}"); }
+            _channels = max >= channels ? channels : max >= 8 ? 8 : 2;
+            if (_channels < channels) Log.Write($"SDI {name}: {_channels} of {channels} sound channels (the card has {max})");
+        }
+        _audio = new short[_channels * 8192];
 
         _bytes = fmt.Width * fmt.Height * 2;
         for (int i = 0; i < PoolSize; i++)
@@ -149,7 +160,7 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
             _output.SetScheduledFrameCompletionCallback(this);
             _output.EnableVideoOutput(found.Value, _BMDVideoOutputFlags.bmdVideoOutputFlagDefault);
             _output.EnableAudioOutput(_BMDAudioSampleRate.bmdAudioSampleRate48kHz, _BMDAudioSampleType.bmdAudioSampleType16bitInteger,
-                AudioChannels, _BMDAudioOutputStreamType.bmdAudioOutputStreamContinuous);
+                (uint)_channels, _BMDAudioOutputStreamType.bmdAudioOutputStreamContinuous);
 
             // a few black frames and the same time of silence ahead, then the card runs
             for (int i = 0; i < Preroll; i++)
@@ -161,7 +172,7 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
             _output.BeginAudioPreroll();
             int silence = (int)Math.Round(Preroll * fmt.FrameSeconds * 48000);
             Array.Clear(_audio);
-            fixed (short* p = _audio) _output.ScheduleAudioSamples((IntPtr)p, (uint)Math.Min(silence, _audio.Length / AudioChannels), 0, 0, out _);
+            fixed (short* p = _audio) _output.ScheduleAudioSamples((IntPtr)p, (uint)Math.Min(silence, _audio.Length / _channels), 0, 0, out _);
             _output.EndAudioPreroll();
             _running = true;
             _output.StartScheduledPlayback(0, _scale, 1.0);
@@ -193,15 +204,15 @@ internal sealed unsafe class SdiOutput : IDeckLinkVideoOutputCallback, IDisposab
     /// <summary>Output thread: the sound of the frame just sent (continuous stream, n samples per frame as counted by the output thread).</summary>
     public void SendAudio(float[] planar, int channels, int n)
     {
-        // planar float -> interleaved 16 bit; the first two channels (the output is stereo)
-        n = Math.Min(n, _audio.Length / (int)AudioChannels);
-        int ch2 = Math.Min(channels, 2);
+        // planar float -> interleaved 16 bit; as many channels as the card takes
+        int stride = n;
+        n = Math.Min(n, _audio.Length / _channels);
         for (int i = 0; i < n; i++)
         {
-            for (int c = 0; c < AudioChannels; c++)
+            for (int c = 0; c < _channels; c++)
             {
-                float v = c < ch2 ? planar[c * n + i] : (ch2 == 1 ? planar[i] : 0f);
-                _audio[i * AudioChannels + c] = (short)Math.Clamp((int)MathF.Round(v * 32767f), -32768, 32767);
+                float v = c < channels ? planar[c * stride + i] : 0f;
+                _audio[i * _channels + c] = (short)Math.Clamp((int)MathF.Round(v * 32767f), -32768, 32767);
             }
         }
         fixed (short* p = _audio) _output.ScheduleAudioSamples((IntPtr)p, (uint)n, 0, 0, out _);

@@ -63,7 +63,7 @@ internal static unsafe class CrashLog
                     using (e)
                     {
                         string text = e.FormatDescription() ?? "";
-                        if (!text.Contains("CuePlayer.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!text.Contains("fastvideo-player.exe", StringComparison.OrdinalIgnoreCase) && !text.Contains("CuePlayer.exe", StringComparison.OrdinalIgnoreCase)) continue;   // name before 0.1.0.73
                         n++;
                         Log.Write($"EARLIER CRASH found in the Windows event log ({e.TimeCreated:yyyy-MM-dd HH:mm:ss}, {e.ProviderName} {e.Id}):{Environment.NewLine}{text.Trim()}");
                     }

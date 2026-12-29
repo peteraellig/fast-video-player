@@ -14,10 +14,12 @@
 
 #define AppName "fast video player"
 #define AppPublisher "Peter Aellig"
-#define AppExeName "CuePlayer.exe"
+#define AppExeName "fastvideo-player.exe"
+; the name before 0.1.0.73: ended and removed by an update
+#define OldExeName "CuePlayer.exe"
 
 ; The version comes from the built program (CuePlayer.csproj), so the installer cannot claim a different one.
-#define AppExePath "app\CuePlayer.exe"
+#define AppExePath "app\fastvideo-player.exe"
 #if !FileExists(AppExePath)
   #error Publish first. Use build.cmd, which publishes and then compiles this.
 #endif
@@ -56,6 +58,11 @@ Source: "app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createall
 ; libVLC was removed in 0.1.0.59: an update over an older version deletes its files
 Type: filesandordirs; Name: "{app}\libvlc"
 Type: files; Name: "{app}\LibVLCSharp.dll"
+; the program is called fastvideo-player.exe since 0.1.0.73
+Type: files; Name: "{app}\CuePlayer.exe"
+Type: files; Name: "{app}\CuePlayer.dll"
+Type: files; Name: "{app}\CuePlayer.deps.json"
+Type: files; Name: "{app}\CuePlayer.runtimeconfig.json"
 
 [Dirs]
 ; settings, cue list, log and the WebView2 profile: shared by all users of the PC, writable without administrator rights
@@ -125,6 +132,9 @@ begin
   if CurStep = ssInstall then
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#OldExeName}', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Sleep(1000);
+    { a firewall rule made by the player (remote control) names the old program file: it moves to the new one. No rule = nothing happens. }
+    Exec(ExpandConstant('{sys}\netsh.exe'), 'advfirewall firewall set rule name="fast video player (remote HTTP)" dir=in program="' + ExpandConstant('{app}\{#OldExeName}') + '" new program="' + ExpandConstant('{app}\{#AppExeName}') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;

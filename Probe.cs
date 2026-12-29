@@ -25,8 +25,8 @@ internal static unsafe class Probe
             for (int x = 0; x < w; x++) sum += row[x * 2 + 1];
             Luma = (double)sum / w;
         }
-        // per channel (up to 8): the audio choices are checked by the level of each output channel
-        private readonly double[] _chSq = new double[8];
+        // per channel (up to 16): the audio choices are checked by the level of each output channel
+        private readonly double[] _chSq = new double[16];
         private long _chSamples;
         private int _channels;
 
@@ -38,7 +38,7 @@ internal static unsafe class Probe
                 double s = 0;
                 for (int i = 0; i < samples; i++) s += p[i] * p[i];
                 SumSq += s;
-                if (c < 8) _chSq[c] += s;
+                if (c < 16) _chSq[c] += s;
             }
             Samples += (long)samples * channels;
             _chSamples += samples;
@@ -47,7 +47,7 @@ internal static unsafe class Probe
         public void Print(int second)
         {
             double rms = Samples > 0 ? Math.Sqrt(SumSq / Samples) : 0;
-            var per = _chSamples > 0 ? string.Join(" ", Enumerable.Range(0, Math.Min(_channels, 8)).Select(c => Math.Sqrt(_chSq[c] / _chSamples).ToString("F3"))) : "";
+            var per = _chSamples > 0 ? string.Join(" ", Enumerable.Range(0, Math.Min(_channels, 16)).Select(c => Math.Sqrt(_chSq[c] / _chSamples).ToString("F3"))) : "";
             Console.WriteLine($"{second,3}s pictures={Frames} {Width}x{Height} rate={Rate} interlaced={Interlaced} midLuma={Luma:F1} audioRms={rms:F4} ch={_channels} [{per}]");
             Frames = 0; SumSq = 0; Samples = 0; _chSamples = 0; Array.Clear(_chSq);
         }

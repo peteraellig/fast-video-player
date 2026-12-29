@@ -78,6 +78,9 @@ internal sealed unsafe class NetSend : IDisposable
                 if (b >= 0) { copy = true; _key[b] = long.MinValue; }
             }
             if (b >= 0) { _refs[b] += live; _lastBuf = b; }
+            // all pool pictures still wait for a slow output: this one is not sent (its sound is). It was not counted before 0.1.0.73, so
+            // an output needing 25 of 20 ms lost every fifth picture without the too-slow warning (62 of 300 lost, 0 reported)
+            else foreach (var w in _workers) if (!w.Dead) Interlocked.Increment(ref w.Dropped);
         }
         if (copy)
         {
@@ -96,7 +99,7 @@ internal sealed unsafe class NetSend : IDisposable
                 if (w.Queue.Count >= MaxQueue)
                 {
                     // this output is behind: the oldest waiting picture is let go (its sound is still sent)
-                    foreach (var old in w.Queue) if (old.Buf >= 0) { Unref(old.Buf); old.Buf = -1; w.Dropped++; break; }
+                    foreach (var old in w.Queue) if (old.Buf >= 0) { Unref(old.Buf); old.Buf = -1; Interlocked.Increment(ref w.Dropped); break; }
                 }
                 w.Queue.Enqueue(it);
             }

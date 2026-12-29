@@ -34,6 +34,17 @@
   header .hleft, header .hright { display: flex; align-items: center; gap: 14px; min-width: 0; overflow: hidden; }
   header .hright { justify-content: flex-end; }
   header .hright #hFps { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* the update note has its place reserved: nothing moves when it comes */
+  .updNote { visibility: hidden; flex: 0 1 206px; min-width: 0; overflow: hidden; padding: 4px 8px; border: 2px solid var(--next); background: #0d2a4f; color: var(--next); font-weight: 700; font-size: 13px; white-space: nowrap; }
+  .updNote.on { visibility: visible; }
+  .upd { position: fixed; z-index: 60; left: 50%; top: 90px; transform: translateX(-50%); width: 500px; padding: 14px 18px; display: none;
+         background: var(--panel); border: 2px solid var(--next); border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, .7); }
+  .upd.on { display: block; }
+  .upd h2 { margin: 0; font-size: 18px; } .upd p { margin: 8px 0 0; }
+  #updWarn { min-height: 38px; color: var(--next); font-weight: 700; } #updState { min-height: 38px; }
+  .updBar { height: 8px; margin-top: 8px; border-radius: 4px; background: #0d2a4f; overflow: hidden; } .updBar i { display: block; height: 100%; width: 0; background: #ffffff; }
+  .updBtns { display: flex; gap: 10px; align-items: center; margin-top: 8px; } .updBtns a { margin-right: auto; color: var(--line); }
+  .updBtns button { min-width: 90px; } #updInstall { min-width: 210px; font-weight: 700; } .updBtns button:disabled { opacity: .5; cursor: default; }
   header .wordmark { height: 34px; width: auto; display: block; }
   header .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
   header .logo img { height: 46px; width: 46px; }
@@ -194,6 +205,7 @@
       <span class="chip">NDI <b id="hNdi">-</b></span>
       <span class="chip">OMT <b id="hOmt">-</b></span>
       <span class="chip">Audio <b id="hAudio">-</b></span>
+      <button class="updNote" id="updNote" tabindex="-1" title="Shows the new version and installs it"></button>
     </div>
     <img class="wordmark" src="logo_text.png" alt="fast video player" title="fast video player">
     <div class="hright">
@@ -244,11 +256,15 @@
         <label>Send as</label><div class="row wide"><label><input type="checkbox" id="fNdi"> NDI</label><label><input type="checkbox" id="fOmt"> OMT</label><label><input type="checkbox" id="fSdi"> SDI</label><label title="Full screen on a second monitor (HDMI, DisplayPort, ...)"><input type="checkbox" id="fHdmi"> HDMI</label></div>
         <label for="fSdiPort">SDI port</label><select id="fSdiPort" title="Blackmagic DeckLink / UltraStudio device"></select>
         <label for="fHdmiScreen" class="l2">HDMI screen</label><select id="fHdmiScreen" title="Monitor for the full-screen output (not the one with this window)"></select>
+        <label for="fAudioOut">Audio out</label>
+        <div class="row wide"><select id="fAudioOut" title="Sound channels of OMT, NDI and SDI"><option value="2">2 channels</option><option value="8">8 channels</option><option value="16">16 channels</option></select><span style="color:var(--dim);font-size:12px">OMT, NDI and SDI; choose “All” in the cue</span></div>
         <label for="fGain">Audio level</label><div class="row wide"><input type="range" id="fGain" min="-30" max="12" step="0.5" style="flex:1"><span id="gainVal" style="width:64px;text-align:right">0 dB</span></div>
         <label for="fMonitor">Monitor</label>
         <div class="row wide"><select id="fMonitor" style="flex:1;min-width:0" title="Listen to the output sound on this PC (applies at once)"></select></div>
         <label for="fFade">Fade time</label>
         <div class="row wide"><select id="fFade"></select><span style="color:var(--dim);font-size:12px">for “Fade next” and “Loop fade”, saved with the playlist</span></div>
+        <label for="fUpdAsk">Updates</label>
+        <div class="row wide" title="The player looks for a new version after its start and once a day. The note at the top stays until the update is installed."><label><input type="checkbox" id="fUpdAsk"> ask at program start</label><span id="updInfo" style="color:var(--dim);font-size:12px"></span></div>
       </div>
       <div class="outs" id="outs"></div>
       </div>
@@ -288,6 +304,12 @@
   </aside>
 </div>
 
+<div class="upd" id="upd" role="dialog" aria-labelledby="updTitle">
+  <h2 id="updTitle"></h2><p id="updText"></p><p id="updWarn"></p>
+  <div class="updBar"><i id="updBar"></i></div><p id="updState" role="status"></p>
+  <div class="updBtns"><a href="#" id="updNotes">What's new</a><button id="updLater">Later</button><button id="updInstall">Install</button></div>
+</div>
+
 <div class="help" id="help" role="dialog" aria-label="Help">
   <div class="hbar" id="helpBar"><span class="t">fast video player - help</span><span class="k">player keys are off while this is open · Esc closes</span><button id="helpClose" title="Close (Esc)">✕</button></div>
   <div class="hbody">
@@ -297,7 +319,7 @@
       <li>Drag rows, the <b>▲ ▼</b> buttons or <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> to change the order. <b>New / Open / Save</b> handle playlists (<code>.cuelist</code>).</li>
       <li>Tags beside each picture: <b>▶ PLAY</b> = on air, <b>● NEXT</b> = plays on the next Play (yellow frame), <b>■ CUED</b> = stopped, its first picture is already on the outputs,
         <b>◆ READY</b> = loaded in the background for a gapless follow-up, <b>⚠ MISSING</b> / <b>⚠ NO PICTURE</b> = file not found / picture format not supported.</li>
-      <li>Per cue: <b>end action</b>, <b>audio</b> (channel pair, single channel on both sides, track, mute) or the <b>display time</b> of a still picture (1-30 s, ∞).</li>
+      <li>Per cue: <b>end action</b>, <b>audio</b> (channel pair, single channel on both sides, all channels, mute) or the <b>display time</b> of a still picture (1-30 s, ∞).</li>
     </ul>
     <h4>Playing</h4>
     <ul>
@@ -318,6 +340,7 @@
     <ul>
       <li><b>Settings</b>: output format, source name, send as <b>NDI</b> (needs the NDI runtime from NDI Tools) or <b>OMT</b> (built in, only one of the two), <b>SDI</b> (Blackmagic DeckLink /
         UltraStudio, Desktop Video driver) and <b>HDMI</b> (full screen on a second monitor). Output changes ask for confirmation right away: on <b>Yes</b> the player restarts with the new settings (a playing cue stops), keeps the cue list and cues the same clip again; press Play to play. Audio level applies at once.</li>
+      <li><b>Audio out</b>: 2, 8 or 16 sound channels on OMT, NDI and SDI. A cue set to <b>All</b> puts every file channel on the output channel of the same number; every other choice goes to channels 1+2.</li>
       <li><b>Audio level</b> applies to all outputs; <b>Monitor</b> plays the output sound on a sound card of this PC as well.</li>
       <li>The header shows the receivers per output (one receiver = one vMix input, for example).</li>
     </ul>
@@ -423,6 +446,7 @@ window.chrome.webview.addEventListener('message', e => {
     if (m.cues == null) { if (!S) return; m.cues = S.cues; m.audioOptions = S.audioOptions; }
     render(m);
   }
+  if (m.type === 'update') renderUpdate(m.update);
   if (m.type === 'firewall') renderFirewall(m);
   if (m.type === 'settingsDone') settingsPending = false;
 });
@@ -510,6 +534,7 @@ function render(s) {
     if ($('fSdiPort').dataset.html !== html) { $('fSdiPort').innerHTML = html; $('fSdiPort').dataset.html = html; }   // rebuilt only when the list changes
     $('fSdiPort').value = s.settings.sdiPort || ports[0] || '';
     $('fHdmi').checked = s.settings.hdmi;
+    $('fAudioOut').value = s.settings.audioOut;
     const scr = s.hdmi.screens.slice();
     if (s.settings.hdmiScreen && !scr.some(x => x.id === s.settings.hdmiScreen)) scr.push({ id: s.settings.hdmiScreen, name: s.settings.hdmiScreen.replace(/^\\\\\.\\/, '') + ' (not found)' });
     const shtml = scr.length ? scr.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('') : '<option value="">no second monitor</option>';
@@ -541,13 +566,13 @@ function livePos(s) {
 setInterval(() => { if (S) renderClock(S); }, 40);
 
 // ---------- audio level meters (after OMTplay's AudioLevelMeter: sample peaks, dBFS -60..0, segments, peak hold, clip) ----------
-const MT = { levels: Array(8).fill(-60), holds: Array(8).fill(-60), holdUntil: Array(8).fill(0), clipUntil: Array(8).fill(0), ch: 0, last: performance.now() };
+const MT = { levels: Array(16).fill(-60), holds: Array(16).fill(-60), holdUntil: Array(16).fill(0), clipUntil: Array(16).fill(0), ch: 0, last: performance.now() };
 const toDb = p => (p > 0 && isFinite(p)) ? Math.max(-60, Math.min(0, 20 * Math.log10(p))) : -60;
 function meterUpdate(peaks) {
   const now = performance.now(), elapsed = (now - MT.last) / 1000;
   MT.last = now;
-  const n = Math.min(8, peaks.length);
-  for (let c = 0; c < 8; c++) {
+  const n = Math.min(16, peaks.length);
+  for (let c = 0; c < 16; c++) {
     if (c >= n || c >= MT.ch) { MT.levels[c] = MT.holds[c] = -60; MT.holdUntil[c] = MT.clipUntil[c] = 0; }
     if (c >= n) continue;
     const db = toDb(peaks[c]);
@@ -574,9 +599,9 @@ function meterDraw() {
   g.textAlign = 'right';
   for (const db of [0, -6, -12, -18, -24, -36, -48, -60]) g.fillText(String(db), scaleW - 3 * s, bottom - (db + 60) / 60 * barH);
   if (!n) { g.textAlign = 'center'; g.fillText('no audio', scaleW + (W - scaleW) / 2, header + barH / 2); return; }
-  const colW = (W - scaleW - 2 * s) / n, now = performance.now();
+  const colW = (W - scaleW - 2 * s) / n, now = performance.now(), narrow = colW < 9 * s;   // more than 8 channels
   for (let c = 0; c < n; c++) {
-    const x = scaleW + c * colW, w = Math.max(1, colW - 3 * s);
+    const x = scaleW + c * colW, w = Math.max(1, colW - (narrow ? 1 : 3) * s);
     g.fillStyle = '#000'; g.fillRect(x, header, w, barH);
     const fill = (MT.levels[c] + 60) / 60 * barH, step = Math.max(2, 4 * s), seg = Math.max(1, 3 * s);
     for (let off = 0; off < fill; off += step) {
@@ -591,7 +616,7 @@ function meterDraw() {
     g.fillStyle = now < MT.clipUntil[c] ? '#ff3b30' : '#555a66';
     g.fillRect(x, header - 6 * s, w, Math.max(2, 3 * s));
     g.fillStyle = '#ffffff'; g.textAlign = 'center';
-    g.fillText(String(c + 1), x + w / 2, bottom + 7 * s);
+    if (!narrow || c === 0 || (c + 1) % 4 === 0) g.fillText(String(c + 1), x + w / 2, bottom + 7 * s);
   }
 }
 
@@ -797,9 +822,9 @@ $('seek').onclick = e => {
 // NDI or OMT, never both (Peter 2026-12-06): ticking one unticks the other (neither is allowed, e.g. SDI only)
 $('fNdi').addEventListener('change', () => { if ($('fNdi').checked) $('fOmt').checked = false; });
 $('fOmt').addEventListener('change', () => { if ($('fOmt').checked) $('fNdi').checked = false; });
-['fFormat', 'fName', 'fNdi', 'fOmt', 'fSdi', 'fSdiPort', 'fHdmi', 'fHdmiScreen'].forEach(id => $(id).addEventListener('change', () => {
+['fFormat', 'fName', 'fNdi', 'fOmt', 'fSdi', 'fSdiPort', 'fHdmi', 'fHdmiScreen', 'fAudioOut'].forEach(id => $(id).addEventListener('change', () => {
   settingsPending = true;
-  send('settings', { format: $('fFormat').value, sourceName: $('fName').value, ndi: $('fNdi').checked, omt: $('fOmt').checked, sdi: $('fSdi').checked, sdiPort: $('fSdiPort').value, hdmi: $('fHdmi').checked, hdmiScreen: $('fHdmiScreen').value });
+  send('settings', { format: $('fFormat').value, sourceName: $('fName').value, ndi: $('fNdi').checked, omt: $('fOmt').checked, sdi: $('fSdi').checked, sdiPort: $('fSdiPort').value, hdmi: $('fHdmi').checked, hdmiScreen: $('fHdmiScreen').value, audioOut: +$('fAudioOut').value });
 }));
 $('fGain').addEventListener('input', () => {
   $('gainVal').textContent = (+$('fGain').value).toFixed(1) + ' dB';
@@ -836,6 +861,45 @@ makeFold('setCard', 'setHead', 'settingsFolded');
 makeFold('remCard', 'remHead', 'remoteFolded');
 // the NDI link opens in the normal browser (this window never leaves the program's own page)
 $('ndiLink').onclick = e => { e.preventDefault(); send('openNdi'); };
+
+// ---------- update note and question (Updater.cs) ----------
+// The question comes only at the program start; the note in the header stays as long as there is an update. The player keys go on working
+// while the question is open (Space = Play, Esc = Stop): it must never get in the way of a show, so it has no keys of its own.
+let U = null, updSure = 0;
+const putText = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; };
+function renderUpdate(u) {
+  U = u;
+  const on = u.version !== '', busy = u.phase !== '', open = $('upd').classList;
+  $('updNote').classList.toggle('on', on);
+  putText('updNote', on ? `↑ Update ${u.version}` : '');
+  if (document.activeElement !== $('fUpdAsk')) $('fUpdAsk').checked = u.ask;
+  putText('updInfo', on ? `${u.version} available` : u.checked ? 'up to date' : 'not checked yet');
+  if (!on) { open.remove('on'); return; }
+  if (u.show && S) { u.show = false; open.add('on'); send('updateAsked'); }
+  if (!open.contains('on')) return;
+  const live = S && (S.state === 'playing' || S.state === 'paused' || S.state === 'starting'), recv = S && (S.ndi.connections > 0 || S.omt.connections > 0);
+  putText('updTitle', `New version ${u.version} found`);
+  putText('updText', `Do you want to install it? This is version ${S ? S.version : ''}. The download has ${Math.max(1, Math.round(u.size / 1e6))} MB, the cue list and the settings stay.`);
+  putText('updWarn', live ? '⚠ A clip is on air. The installation stops it and ends all outputs.' : recv ? '⚠ A receiver is connected. The installation ends all outputs.' : '');
+  $('updBar').style.width = (u.phase === 'download' ? u.percent : busy ? 100 : 0) + '%';
+  putText('updState', u.phase === 'download' ? `Loading … ${u.percent} %` : u.phase === 'confirm' ? 'Windows asks for permission. Until then everything goes on running.'
+    : u.phase === 'leaving' ? 'The setup is running, the player ends now.' : u.error);
+  $('updNotes').style.visibility = u.notes ? 'visible' : 'hidden';
+  putText('updLater', u.phase === 'download' ? 'Cancel' : 'Later');
+  $('updLater').disabled = busy && u.phase !== 'download';
+  $('updInstall').disabled = busy;
+  putText('updInstall', (live || recv) && Date.now() < updSure && !busy ? 'End outputs and install' : 'Install');
+}
+$('updNote').onclick = () => { if (!U || !U.version) return; updSure = 0; $('upd').classList.add('on'); renderUpdate(U); };
+$('updLater').onclick = () => { if (U.phase === 'download') send('updateCancel'); else $('upd').classList.remove('on'); };
+$('updNotes').onclick = e => { e.preventDefault(); send('updateNotes'); };
+// something is on air or watched: the button is pressed twice
+$('updInstall').onclick = () => {
+  const risk = $('updWarn').textContent !== '';
+  if (risk && Date.now() >= updSure) { updSure = Date.now() + 8000; renderUpdate(U); return; }
+  updSure = 0; send('updateInstall');
+};
+$('fUpdAsk').onchange = () => { send('updateAsk', { ask: $('fUpdAsk').checked }); $('fUpdAsk').blur(); };
 
 // ---------- keyboard ----------
 document.addEventListener('keydown', e => {

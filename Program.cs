@@ -17,6 +17,7 @@ internal static class Program
         Directory.CreateDirectory(ShowStore.Folder);
         // crashes leave a line in the log (native: DLL + offset; managed: the exception) - Peter's NUC showed only a system box
         CrashLog.Install();
+        ProcessTuning.Apply();
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("UNHANDLED EXCEPTION (program ends): " + e.ExceptionObject);
         Still.CleanCache();
 
@@ -48,7 +49,7 @@ internal static class Program
             if (args[0] == "--vmx") return VmxProbe.Run(args);
             if (args[0] == "--firewall")
             {
-                // reads the firewall rules of this exe for a port (changes nothing): CuePlayer.exe --firewall [port]
+                // reads the firewall rules of this exe for a port (changes nothing): fastvideo-player.exe --firewall [port]
                 int fwPort = args.Length > 1 && int.TryParse(args[1], out var fp) ? fp : RemoteHttp.DefaultPort;
                 var st = Firewall.Check(fwPort, args.Length > 2 ? args[2] : null);   // optional other exe: test the reading only
                 Console.WriteLine($"firewall port {fwPort}: any={st.Any} allowed={st.Allowed}: {st.Text}");
@@ -78,7 +79,7 @@ internal static class Program
         using var single = new Mutex(true, @"Local\CuePlayer.SingleInstance", out bool first);
         if (!first)
         {
-            var other = System.Diagnostics.Process.GetProcessesByName("CuePlayer")
+            var other = System.Diagnostics.Process.GetProcessesByName("fastvideo-player").Concat(System.Diagnostics.Process.GetProcessesByName("CuePlayer"))   // name before 0.1.0.73
                 .FirstOrDefault(p => p.Id != Environment.ProcessId && p.MainWindowHandle != IntPtr.Zero);
             if (other != null)
             {
@@ -88,7 +89,7 @@ internal static class Program
             return 0;
         }
 
-        Log.Write($"CuePlayer {typeof(Program).Assembly.GetName().Version} start");
+        Log.Write($"fast video player {typeof(Program).Assembly.GetName().Version} start");
         CrashLog.ReportEarlierCrashes();
         Log.Step("process up to here");
         ApplicationConfiguration.Initialize();
@@ -145,6 +146,8 @@ internal static class Program
             var hdmiEnv = Environment.GetEnvironmentVariable("CUEPLAYER_TEST_HDMI");
             sh.Settings.Hdmi = !string.IsNullOrEmpty(hdmiEnv);
             sh.Settings.HdmiScreen = hdmiEnv is null or "1" ? "" : hdmiEnv;
+            // CUEPLAYER_TEST_AUDIOOUT=8|16: sound channels of the outputs
+            sh.Settings.AudioOut = int.TryParse(Environment.GetEnvironmentVariable("CUEPLAYER_TEST_AUDIOOUT"), out var ao) ? ShowSettings.AudioOutOk(ao) : 2;
             // CUEPLAYER_TEST_MONITOR=1: listen on the Windows default playback device
             sh.Settings.MonitorDevice = Environment.GetEnvironmentVariable("CUEPLAYER_TEST_MONITOR") == "1" ? AudioMonitor.Devices().FirstOrDefault().id ?? "" : "";
             sh.Cues.Add(new Cue { Path = args[1], Name = Path.GetFileName(args[1]), EndAction = args.Length > 4 ? EndAction.Normalize(args[4]) : EndAction.Hold });

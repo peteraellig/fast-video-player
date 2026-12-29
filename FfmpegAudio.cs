@@ -3,7 +3,7 @@ using FFmpeg.AutoGen;
 namespace CuePlayer;
 
 /// <summary>
-/// The sound of a cue, read with FFmpeg: all audio tracks of the file together (up to 8 channels in total, counted across the tracks, in
+/// The sound of a cue, read with FFmpeg: all audio tracks of the file together (up to 16 channels in total, counted across the tracks, in
 /// file order), decoded into a ring buffer indexed by their timestamps (48 kHz samples from the start of the file). Tracks at other rates
 /// are resampled to 48 kHz. The output thread takes the samples at the deck's play position, so the sound follows play, pause, jumps and
 /// Last 10 s. Since 0.1.0.59 every cue's sound comes from here (libVLC is gone).
@@ -29,6 +29,8 @@ internal sealed unsafe class FfmpegAudio : IDisposable
     }
 
     public int Channels { get; }
+    /// <summary>Channels the opened file really has (0 = not open yet): a cue can be loaded before its tracks are known, Channels is then the maximum.</summary>
+    public volatile int Found;
     public int Resyncs, Underruns, Seeks;   // diagnostics (test mode prints them)
     public long LastResyncOff;              // ms the sound was off the picture at the last resync (+ = ahead)
     public string? Error { get; private set; }
@@ -111,6 +113,7 @@ internal sealed unsafe class FfmpegAudio : IDisposable
                 ch += n;
             }
             if (tracks.Count == 0) { Error ??= "no audio track FFmpeg can decode"; return; }
+            Found = ch;
             lock (_sync) { _streamEnd = new long[tracks.Count]; _opened = true; }
             double startSec = fmt->start_time == ffmpeg.AV_NOPTS_VALUE ? 0 : fmt->start_time / (double)ffmpeg.AV_TIME_BASE;
             pkt = ffmpeg.av_packet_alloc();

@@ -104,6 +104,7 @@ internal sealed class PlayerEngine : IDisposable
     private List<HdmiOutput.ScreenInfo> _hdmiScreens = new();
     /// <summary>The monitor the control window is on (set by the window): never offered as HDMI output.</summary>
     public volatile string? ControlScreen = Screen.PrimaryScreen?.DeviceName;
+    private volatile int _outCh = 2;   // sound channels of OMT, NDI and SDI; changes only with the outputs
     private volatile AudioMonitor? _monitor;
     private string _monitorId = "", _monitorStatus = "off";
     private List<(string id, string name)> _monitorDevices = new();
@@ -646,6 +647,7 @@ internal sealed class PlayerEngine : IDisposable
         var settings = _store.Read(s => s.Settings);
         var fmt = OutputFormat.Find(settings.Format);
         SetGain(settings.GainDb);
+        _outCh = ShowSettings.AudioOutOk(settings.AudioOut);
 
         // the preview thread may still read the preview copy: wait for it before freeing
         for (int w = 0; w < 100 && _previewBusy; w++) Thread.Sleep(5);
@@ -695,7 +697,7 @@ internal sealed class PlayerEngine : IDisposable
             if (_sdiPorts.Count == 0) _sdiStatus = "no device (Blackmagic Desktop Video)";
             else
             {
-                try { _sdi = new SdiOutput(settings.SdiPort, fmt); _sdiStatus = "on"; }
+                try { _sdi = new SdiOutput(settings.SdiPort, fmt, _outCh); _sdiStatus = "on"; }
                 catch (Exception e) { _sdiStatus = e.Message; Log.Write("SDI failed: " + e); }
             }
         }
@@ -714,7 +716,7 @@ internal sealed class PlayerEngine : IDisposable
             }
         }
         Log.Step($"outputs: HDMI {_hdmiStatus}");
-        Log.Write($"outputs {fmt.Id} name '{name}': NDI {_ndiStatus}, OMT {_omtStatus} {_omt?.Address}, SDI {_sdiStatus} {_sdi?.PortName}, HDMI {_hdmiStatus} {_hdmi?.Name}");
+        Log.Write($"outputs {fmt.Id} name '{name}' sound {_outCh} ch: NDI {_ndiStatus}, OMT {_omtStatus} {_omt?.Address}, SDI {_sdiStatus} {_sdi?.PortName}, HDMI {_hdmiStatus} {_hdmi?.Name}");
         _sendStop = new CancellationTokenSource();
         var token = _sendStop.Token;
         var ndi = _ndi; var omt = _omt; var sdi = _sdi; var hdmi = _hdmi;
@@ -751,6 +753,7 @@ internal sealed class PlayerEngine : IDisposable
             long clockBase = _clock.Tick;   // a restarted loop continues the decks' clock
             double fadeElapsed = 0, secondStart = 0;
             var planar = new float[MaxChannels * 4096];
+            int outCh = _outCh;
             long lastErrorLog = -1;
             while (!ct.IsCancellationRequested)
             {
@@ -858,7 +861,6 @@ internal sealed class PlayerEngine : IDisposable
                 IntPtr previewPic = pic;
                 long ts = (long)(due * 10_000_000);
                 int n = 0;
-                const int outCh = 2;   // the outputs are always stereo (Peter 2026-11-26 / 2026-12-05: pairs, or one channel on both sides)
                 try
                 {
                     // each output on its own: one that fails is dropped, the others go on (before 0.1.0.42 any exception ended the
@@ -1118,7 +1120,7 @@ internal sealed class PlayerEngine : IDisposable
             skipped = _skipped,
             slow = _slow,
             format = _fmt.Id,
-            audioChannels = 2,
+            audioChannels = _outCh,
             // sample peaks of the file on air, per channel in file order (0..1), since the last state message: the level meters
             meter = black ? Array.Empty<float>() : a.TakePeaks(),
             ndi = new { status = _ndiStatus, connections = SafeConnections(() => _ndi?.Connections ?? 0) },
@@ -1137,7 +1139,7 @@ internal sealed class PlayerEngine : IDisposable
             remote = RemoteStatus,
             cues = withList ? cues : null,
             // what each file offers for the audio dropdown (the rules live in AudioChoice only)
-            audioOptions = !withList ? null : cues.ToDictionary(c => c.Id, c => AudioChoice.Options(c).Select(o => new { value = o.value, label = o.label })),
+            audioOptions = !withList ? null : cues.ToDictionary(c => c.Id, c => AudioChoice.Options(c).Where(o => o.value != AudioChoice.All || _outCh > 2 || c.Audio == AudioChoice.All).Select(o => new { value = o.value, label = o.label })),
             playlist = new { name = MainForm.PlaylistName(listPath), path = listPath ?? "", modified, fadeMs },
             formats = OutputFormat.All.Select(f => f.Id),
             version = typeof(PlayerEngine).Assembly.GetName().Version?.ToString() ?? "",

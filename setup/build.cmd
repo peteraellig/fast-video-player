@@ -33,6 +33,10 @@ if not exist "publish" mkdir "publish"
 "%ISCC%" "setup\FastVideoPlayer.iss"
 if errorlevel 1 goto :failed
 
+rem the entry for the update note: publish\ and the website folder. Upload it only after the setup is on GitHub.
+powershell -NoProfile -ExecutionPolicy Bypass -File "setup\Write-VersionFile.ps1"
+if errorlevel 1 goto :failed
+
 echo.
 echo Done. The installer is in publish\.
 exit /b 0

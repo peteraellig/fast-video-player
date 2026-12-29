@@ -12,6 +12,7 @@
 !/logo/fast_video_player.png
 !/logo/Mainscreen.png
 !/setup/build.cmd
+!/setup/Write-VersionFile.ps1
 !/setup/FastVideoPlayer.iss
 !/setup/make_icon.ps1
 !/third_party/decklink/Interop.DeckLinkAPI.dll

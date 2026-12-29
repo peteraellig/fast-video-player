@@ -181,12 +181,13 @@ internal sealed class Cue
 
 /// <summary>
 /// Audio choices per cue (Peter: dropdown 12, 34, 56, 78, 1-8, mute - only what the file offers; stereo: 12, 1, 2, mute).
-/// One track with several channels: pairs, and every channel alone (mono on both sides). The output is always stereo; an old saved
-/// "all" (or a "tN" track choice from before 0.1.0.59) falls back to the first option. Several tracks count as one source with all channels.
+/// More than two channels: pairs, every channel alone (mono on both sides) - these go to output channels 1+2 - and "all" (0.1.0.74):
+/// every file channel on the output channel of the same number, as many as the output has (<see cref="ShowSettings.AudioOut"/>).
+/// An old "tN" track choice (before 0.1.0.59) falls back to the first option. Several tracks count as one source with all channels.
 /// </summary>
 internal static class AudioChoice
 {
-    public const string Default = "12", Mute = "mute";
+    public const string Default = "12", Mute = "mute", All = "all";
 
     public static List<(string value, string label)> Options(Cue c) => Options(c.AudioTracks, c.UsesFfmpegAudio);
 
@@ -205,8 +206,10 @@ internal static class AudioChoice
             else
             {
                 // pairs, then every channel alone (Peter: "1-8" = each single track 1..8, mono on both output channels)
-                for (int p = 0; p + 1 < n; p += 2) o.Add(($"{p + 1}{p + 2}", $"{p + 1}+{p + 2}"));
-                for (int k = 1; k <= n; k++) o.Add(($"{k}", $"{k}"));
+                // values: up to channel 8 as they always were ("34", "5"), above with a letter ("p9", "c12") - "12" is the pair 1+2
+                for (int p = 0; p + 1 < n; p += 2) o.Add((p < 8 ? $"{p + 1}{p + 2}" : $"p{p + 1}", $"{p + 1}+{p + 2}"));
+                for (int k = 1; k <= n; k++) o.Add((k <= 8 ? $"{k}" : $"c{k}", $"{k}"));
+                o.Add((All, $"All {n}"));
             }
         }
         o.Add((Mute, "Mute"));
@@ -229,6 +232,12 @@ internal static class AudioChoice
     {
         if (s == Mute) return [];
         if (n <= 1) return [(0, 0), (0, 1)];   // mono file: on both sides
+        if (s == All) return Enumerable.Range(0, n).Select(c => (c, c)).ToArray();   // Mix leaves out what the output does not have
+        if (s.Length > 1 && s[0] is 'p' or 'c' && int.TryParse(s.AsSpan(1), out var k) && k >= 1)   // channels above 8
+        {
+            int b = s[0] == 'p' ? k : k - 1;
+            return b < n ? [(k - 1, 0), (b, 1)] : [(0, 0), (1, 1)];
+        }
         if (s.Length == 1 && s[0] is >= '1' and <= '8')
         {
             int c = s[0] - '1';   // one channel alone, mono on both output channels
@@ -363,6 +372,10 @@ internal sealed class ShowSettings
     public string HdmiScreen { get; set; } = "";       // Windows display name (\\.\DISPLAY2); empty = the first one that is not the control screen
     public double GainDb { get; set; }
 
+    /// <summary>Sound channels of OMT, NDI and SDI (Peter 2026-12-29): 2 as before, 8 or 16. The same for every cue, so receivers see no change between cues.</summary>
+    public int AudioOut { get; set; } = 2;
+    public static int AudioOutOk(int n) => n is 8 or 16 ? n : 2;
+
     // Remote control over HTTP (Peter 2026-11-27): off by default - the player is a closed system unless this is switched on
     public string RemoteMode { get; set; } = RemoteHttp.Off;   // off | local (127.0.0.1 only) | network
     public int RemotePort { get; set; } = RemoteHttp.DefaultPort;
@@ -396,7 +409,12 @@ internal sealed class Show
 /// <summary>The show (cue list + settings) in C:\ProgramData\CuePlayer\show.json, saved on every change.</summary>
 internal sealed class ShowStore
 {
+#if UPDATE_TEST
+    public static string Folder { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "fvp-update-test");
+#else
+    // keeps its old name: the cue lists and settings of every installation are there
     public static string Folder { get; } = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CuePlayer");
+#endif
     private readonly string _file;
     private readonly object _sync = new();
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

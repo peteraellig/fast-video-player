@@ -23,6 +23,7 @@ internal sealed class MainForm : Form
     private readonly PlayerEngine _engine;
     private readonly ShowStore _store;
     private readonly RemoteHttp _remote;
+    private readonly Updater _updater = new();
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(11, 37, 71) };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
     private CoreWebView2Environment? _env;
@@ -49,8 +50,11 @@ internal sealed class MainForm : Form
         catch { try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { } }
         Controls.Add(_web);
         _timer.Tick += (_, _) => PushState();
-        Load += async (_, _) => { FitToScreen(); ProbeMissing(); _remote.Apply(_store.Read(s => s.Settings.Clone())); await InitWebAsync(); };
-        FormClosed += (_, _) => _remote.Dispose();
+        Load += async (_, _) => { FitToScreen(); ProbeMissing(); _remote.Apply(_store.Read(s => s.Settings.Clone())); await InitWebAsync(); _updater.Start(); };
+        FormClosed += (_, _) => { _remote.Dispose(); _updater.Dispose(); };
+        // update: the list is saved before the setup starts, then this window closes like for a restart (no questions)
+        _updater.BeforeSetup = _store.Flush;
+        _updater.Leave = () => { try { BeginInvoke(() => { _restarting = true; Close(); }); } catch (InvalidOperationException) { } };
         // the HDMI output never goes onto the monitor with this window (looked up when the outputs open at start)
         Move += (_, _) => _engine.ControlScreen = Screen.FromControl(this).DeviceName;
         FormClosing += OnClosing;
@@ -134,6 +138,7 @@ internal sealed class MainForm : Form
             bool withList = v != _sentVersion || Environment.TickCount64 - _sentListAt > 2000;
             if (withList) { _sentVersion = v; _sentListAt = Environment.TickCount64; }
             Post(_engine.Snapshot(withList));
+            Post(new { type = "update", update = _updater.Status() });
         }
         if (_ready) AskUnsupported();
         ShowSlowOnce();
@@ -282,6 +287,14 @@ internal sealed class MainForm : Form
                 case "openNdi":
                     // fixed address only (NDI trademark notice on the page); opens in the default browser
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://ndi.video") { UseShellExecute = true });
+                    break;
+                case "updateAsk": _updater.SetAsk(m.GetProperty("ask").GetBoolean()); break;
+                case "updateAsked": _updater.Asked(); break;
+                case "updateInstall": _updater.Install(); break;
+                case "updateCancel": _updater.Cancel(); break;
+                case "updateNotes":
+                    // the address comes from the checked version file (own GitHub pages only), never from the page
+                    if (_updater.Notes is { } notes) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(notes) { UseShellExecute = true });
                     break;
                 case "monitor":
                     _store.Change(s => s.Settings.MonitorDevice = m.GetProperty("device").GetString() ?? "");
@@ -435,6 +448,7 @@ internal sealed class MainForm : Form
             n.SdiPort = m.GetProperty("sdiPort").GetString() ?? "";
             n.Hdmi = m.GetProperty("hdmi").GetBoolean();
             n.HdmiScreen = m.GetProperty("hdmiScreen").GetString() ?? "";
+            n.AudioOut = ShowSettings.AudioOutOk(m.GetProperty("audioOut").GetInt32());
 
             // a format the SDI card does not have: SDI is switched off (Peter), said in the question box
             string? sdiNote = null;
@@ -454,6 +468,7 @@ internal sealed class MainForm : Form
             static string OnOff(bool b) => b ? "on" : "off";
             if (n.Format != old.Format) changes.Add($"Format: {old.Format} → {n.Format}");
             if (n.SourceName != old.SourceName) changes.Add($"Name: {old.SourceName} → {n.SourceName}");
+            if (n.AudioOut != old.AudioOut) changes.Add($"Audio out: {old.AudioOut} → {n.AudioOut} channels");
             if (n.Ndi != old.Ndi) changes.Add($"NDI: {OnOff(n.Ndi)}");
             if (n.Omt != old.Omt) changes.Add($"OMT: {OnOff(n.Omt)}");
             if (n.Sdi != old.Sdi) changes.Add($"SDI: {OnOff(n.Sdi)}");
@@ -553,7 +568,9 @@ internal sealed class MainForm : Form
             else if (File.Exists(p) && IsMedia(p)) files.Add(p);
         }
         if (files.Count == 0) return;
-        var cues = files.Select(f => new Cue { Path = f, Name = Path.GetFileNameWithoutExtension(f) }).ToList();
+        // output with more than two channels: new files start with all their channels (a stereo file falls back to 1+2 once it is read)
+        string audio = ShowSettings.AudioOutOk(_store.Read(s => s.Settings.AudioOut)) > 2 ? AudioChoice.All : AudioChoice.Default;
+        var cues = files.Select(f => new Cue { Path = f, Name = Path.GetFileNameWithoutExtension(f), Audio = audio }).ToList();
         ChangeCues(s =>
         {
             int at = s.Cues.FindIndex(c => c.Id == beforeId);

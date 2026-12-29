@@ -1,8 +1,8 @@
-# fast video player 0.1.0.72
+# fast video player 0.1.0.74
 
 A Windows playout tool for single clips or a cue list. It sends video and audio over **NDI**, **OMT**, **HDMI** and **SDI** (Blackmagic DeckLink / UltraStudio), with local audio monitoring.
 
-**[Download the Windows x64 installer · version 0.1.0.72](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.72/FastVideoPlayer-Setup-0.1.0.72.exe)**
+**[Download the Windows x64 installer · version 0.1.0.74](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.74/FastVideoPlayer-Setup-0.1.0.74.exe)**
 
 ![CuePlayer main screen with cue list and video preview](logo/Mainscreen.png)
 
@@ -14,9 +14,11 @@ A Windows playout tool for single clips or a cue list. It sends video and audio 
 - **End actions per clip.** Choose Hold last, Black, Cut next, Fade next, Loop or Loop fade, jump or jump fade. The playlist stores the fade time (100–1000 ms). With Jump, you can loop parts of or the entire playlist indefinitely.
 - **Seamless transitions.** Two playback decks let the next clip preroll while the current clip plays.
 - **Countdown.** Use the **Last 10 s** button to jump to the final 10 seconds. An on-screen countdown shows the time remaining.
-- **Audio choice per clip.** Select a stereo pair (1+2, 3+4, 5+6 or 7+8), play any single channel from 1–8 in mono on both output channels, or mute the clip. Single-channel selection is useful for files with one language per track.
+- **Audio choice per clip.** Send all channels of the file (up to 16), select a stereo pair, play any single channel in mono on output channels 1+2, or mute the clip. Single-channel selection is useful for files with one language per track.
+- **Multichannel output.** OMT, NDI and SDI carry 2, 8 or 16 audio channels (Settings, “Audio out”). SDI depends on the card.
 - **Audio level meters.** See the level of every channel in the file.
 - **Outputs.** OMT / NDI / SDI / HDMI / local audio.
+- **Update note.** At program start the player checks whether a new version is available and can download and install it. You can turn the question off in Settings.
 - **API Control.** HTTP control is disabled by default and can be enabled in the ‘Remote control’ tab for this PC or for the network (port 8095; optionally, only specific IP addresses; firewall rule via a button). Afterwards, Companion, vMix, Stream Deck or a browser can control the player using simple URLs such as /api/go or /api/cue/3/play and check its status with /api/state, as the player does not send any data on its own initiative.  
 Under /api and in the player’s Help window, you will find all the URLs with examples for browsers, Companion, vMix, Stream Deck and PowerShell.  
 

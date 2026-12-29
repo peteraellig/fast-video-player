@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- dev\ = build output and test files (moved from C:\Dev), never part of the build -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);dev\**</DefaultItemExcludes>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -10,15 +12,19 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <AssemblyName>CuePlayer</AssemblyName>
+    <!-- the program is called fastvideo-player.exe since 0.1.0.74 (Peter 2026-12-29); namespace and data folder stay CuePlayer -->
+    <AssemblyName>fastvideo-player</AssemblyName>
     <RootNamespace>CuePlayer</RootNamespace>
-    <Version>0.1.0.72</Version>
-    <AssemblyVersion>0.1.0.72</AssemblyVersion>
-    <FileVersion>0.1.0.72</FileVersion>
+    <Version>0.1.0.74</Version>
+    <AssemblyVersion>0.1.0.74</AssemblyVersion>
+    <FileVersion>0.1.0.74</FileVersion>
     <Authors>Peter Aellig</Authors>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>logo\fast_video_player.ico</ApplicationIcon>
     <Product>fast video player</Product>
+    <AssemblyTitle>fast video player</AssemblyTitle>
+    <!-- -p:UpdateTest=true: a test copy that looks for updates on 127.0.0.1 and has its own data folder (see Updater.cs) -->
+    <DefineConstants Condition="'$(UpdateTest)' == 'true'">$(DefineConstants);UPDATE_TEST</DefineConstants>
     <NoWarn>$(NoWarn);MSB3277;WFO1000;CA1416</NoWarn>
     <!-- the published program for the installer and the finished installers are not part of the project -->
     <DefaultItemExcludes>$(DefaultItemExcludes);setup\app\**;publish\**</DefaultItemExcludes>

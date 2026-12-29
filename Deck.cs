@@ -28,13 +28,13 @@ internal sealed class OutputClock
 /// </summary>
 internal sealed class Deck : IDisposable
 {
-    public const int SampleRate = 48000, MaxChannels = 8;
+    public const int SampleRate = 48000, MaxChannels = 16;
 
     public readonly string Name;
     private readonly OutputClock _clock;
 
     // ---- audio ----
-    public volatile int SrcChannels = 2;          // channels of the file's sound (all tracks together, max 8)
+    public volatile int SrcChannels = 2;          // channels of the file's sound (all tracks together, max 16)
     public volatile string AudioSel = AudioChoice.Default;
     public volatile bool AudioOnly;               // no video track (or one that cannot be decoded): goes on air without waiting for a picture
     public long LoadedAt;                         // when the current cue was loaded (Environment.TickCount64)
@@ -331,7 +331,7 @@ internal sealed class Deck : IDisposable
     {
         lock (_audioSync)
         {
-            int n = Math.Min(SrcChannels, MaxChannels);
+            int n = Math.Min(_sound is { Found: > 0 } s ? s.Found : SrcChannels, MaxChannels);
             var r = new float[n];
             Array.Copy(_peaks, r, n);
             Array.Clear(_peaks);
@@ -347,7 +347,7 @@ internal sealed class Deck : IDisposable
     {
         var side = _sound;
         if (side == null) return;
-        var routes = AudioChoice.Routes(AudioSel, SrcChannels);
+        var routes = AudioChoice.Routes(AudioSel, side.Found > 0 ? side.Found : SrcChannels);
         bool playing = Mode == DeckMode.Playing && Running;
         lock (_audioSync) side.Mix(planar, n, outCh, routes, gain, SmoothTimeMs, playing, _peaks);
     }
