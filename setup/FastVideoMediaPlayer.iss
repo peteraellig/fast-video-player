@@ -40,7 +40,7 @@ UsePreviousGroup=no
 DisableProgramGroupPage=yes
 OutputDir=..\publish
 OutputBaseFilename=FastVideoMediaPlayer-Setup-{#AppVersion}
-SetupIconFile=..\logo\fast_video_player.ico
+SetupIconFile=..\logo\fast_video_mediaplayer.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
@@ -63,6 +63,7 @@ Type: filesandordirs; Name: "{app}\libvlc"
 Type: files; Name: "{app}\LibVLCSharp.dll"
 ; the program was called fast video player (fastvideo-player.exe) until 0.1.0.74, CuePlayer.exe until 0.1.0.72
 Type: files; Name: "{app}\fastvideo-player.exe"
+Type: files; Name: "{app}\fast_video_player.ico"
 Type: files; Name: "{app}\fastvideo-player.dll"
 Type: files; Name: "{app}\fastvideo-player.deps.json"
 Type: files; Name: "{app}\fastvideo-player.runtimeconfig.json"

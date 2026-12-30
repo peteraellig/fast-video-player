@@ -1,6 +1,6 @@
 param(
-    [string]$Src = "$PSScriptRoot\..\logo\fast_video_player.png",
-    [string]$Ico = "$PSScriptRoot\..\logo\fast_video_player.ico",
+    [string]$Src = "$PSScriptRoot\..\logo\fast_video_mediaplayer.png",
+    [string]$Ico = "$PSScriptRoot\..\logo\fast_video_mediaplayer.ico",
     [string]$Png = "$PSScriptRoot\..\ui\logo.png",
     [int]$PngSize = 128
 )

@@ -46,7 +46,7 @@ internal sealed class MainForm : Form
         MinimumSize = new Size(900, 560);
         StartPosition = FormStartPosition.CenterScreen;
         // the .ico next to the exe has all sizes (ExtractAssociatedIcon only gives 32 px, blurry in the title bar at higher scaling)
-        try { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "fast_video_player.ico")); }
+        try { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "fast_video_mediaplayer.ico")); }
         catch { try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { } }
         Controls.Add(_web);
         _timer.Tick += (_, _) => PushState();

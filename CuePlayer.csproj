@@ -16,12 +16,12 @@
          namespace and data folder stay CuePlayer -->
     <AssemblyName>fastvideo-media-player</AssemblyName>
     <RootNamespace>CuePlayer</RootNamespace>
-    <Version>0.1.0.75</Version>
-    <AssemblyVersion>0.1.0.75</AssemblyVersion>
-    <FileVersion>0.1.0.75</FileVersion>
+    <Version>0.1.0.76</Version>
+    <AssemblyVersion>0.1.0.76</AssemblyVersion>
+    <FileVersion>0.1.0.76</FileVersion>
     <Authors>Peter Aellig</Authors>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <ApplicationIcon>logo\fast_video_player.ico</ApplicationIcon>
+    <ApplicationIcon>logo\fast_video_mediaplayer.ico</ApplicationIcon>
     <Product>FastVideo Media Player</Product>
     <AssemblyTitle>FastVideo Media Player</AssemblyTitle>
     <!-- -p:UpdateTest=true: a test copy that looks for updates on 127.0.0.1 and has its own data folder (see Updater.cs) -->
@@ -53,7 +53,7 @@
     <None Include="..\sdi_converter\third_party\omt\Libraries\Winx64\libvmx.dll" Link="libvmx.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="licence\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="ui\**" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="logo\fast_video_player.ico" Link="fast_video_player.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="logo\fast_video_mediaplayer.ico" Link="fast_video_mediaplayer.ico" CopyToOutputDirectory="PreserveNewest" />
     <!-- FFmpeg 8.1.3 LGPL shared build (from Z:\FastvideoDirect\work\native-sdk\ffmpeg-lgpl-8.1.3), avformat/avcodec/avutil/swresample + avfilter/swscale (bwdif deinterlacer) -->
     <None Include="third_party\ffmpeg\*.dll" Link="ffmpeg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

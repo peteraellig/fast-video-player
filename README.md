@@ -1,10 +1,10 @@
-# FastVideo Media Player 0.1.0.75
+# FastVideo Media Player 0.1.0.76
 
 Formerly **fast video player**. For receiving OMT and NDI there is a separate program, the FastVideo OMT Player.
 
 A Windows playout tool for single clips or a cue list. It sends video and audio over **NDI**, **OMT**, **HDMI** and **SDI** (Blackmagic DeckLink / UltraStudio), with local audio monitoring.
 
-**[Download the Windows x64 installer · version 0.1.0.75](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.75/FastVideoMediaPlayer-Setup-0.1.0.75.exe)**
+**[Download the Windows x64 installer · version 0.1.0.76](https://github.com/peteraellig/fast-video-player/releases/download/v0.1.0.76/FastVideoMediaPlayer-Setup-0.1.0.76.exe)**
 
 ![CuePlayer main screen with cue list and video preview](logo/Mainscreen.png)
 
